@@ -22,7 +22,7 @@ fcounter\Scripts\python -m fishcounter.cli video.mp4 --pez lubina
 Pruebas (las que usan el dataset se omiten si no está):
 
 ```bash
-fcounter\Scripts\python -m unittest tests.test_nucleo tests.test_optimizacion tests.test_interfaz
+fcounter\Scripts\python -m unittest tests.test_nucleo tests.test_optimizacion tests.test_interfaz tests.test_vivo
 ```
 
 ## Estructura
@@ -57,6 +57,128 @@ fcounter\Scripts\python -m unittest tests.test_nucleo tests.test_optimizacion te
 - **Cambio de formato de perfil**: subir `VERSION_ESQUEMA` y añadir el paso en `_migrar`.
 - **Publicar versión**: pruebas en verde, `__version__`, `CHANGELOG.md` y etiqueta `git tag vX.Y.Z`.
   Si un conteo de `Regresion` (en `tests/test_nucleo.py`) cambia, debe explicarse en el CHANGELOG.
+
+## Conteo en vivo (Raspberry Pi)
+
+Cámara CSI (probado con la HQ Camera IMX477) y una pantalla HDMI, sin escritorio. Sólo usa OpenCV del
+sistema y `rpicam-vid`:
+
+### Cómo probarlo
+
+**1. En la Pi, con su pantalla y un teclado o ratón** (el uso real). Iniciar sesión en la consola de la
+Pi y escribir:
+
+```bash
+cd ~/Fish_Counter_opt && python3 -m fishcounter.vivo
+```
+
+**2. Desde la PC, por el navegador** (sin teclado en la Pi). En PowerShell:
+
+```powershell
+ssh -t fish@192.168.18.20 "cd ~/Fish_Counter_opt && python3 -m fishcounter.vivo --salida ambas"
+```
+
+y abrir `http://192.168.18.20:8000`. Los botones y las teclas funcionan igual; también se ve en la
+pantalla de la Pi. Se cierra con «SALIR» o con `Ctrl+C` en PowerShell (`-t` hace que `Ctrl+C` llegue a la Pi).
+
+**3. En la PC, con un video del dataset** (sin Pi ni cámara):
+
+```powershell
+.\fcounter\Scripts\python -m fishcounter.vivo 21601548\FCDataZJU\MicropterusSalmoides\1000\videos\m21.mp4 --pez lubina --tiempo-real --no-completa --pantalla 1600x900
+```
+
+Para cerrarlo: botón «SALIR», o `q` y luego `s`. Al cerrar, la pantalla de la Pi queda en negro.
+
+### Qué hace
+
+- **Al arrancar el canal debe estar vacío**: el fondo se estima con los primeros 3 s.
+- **Botones** (ratón, pantalla táctil o la página web) y **teclas**: `g` grabar, `n` nueva sesión,
+  `f` fondo, `c` cámara, `q` salir.
+- **Ajustes de cámara y perfil**: exposición, ganancia, balance de blancos, cuadros/s, volteo y pez.
+  «Fijar los valores actuales» congela lo que eligió el modo automático: **hay que fijarlos antes de
+  contar**, porque si la exposición cambia, el fondo deja de valer. Una barra de nitidez ayuda a
+  enfocar. Se guardan en `~/.config/fishcounter/vivo.json`.
+- **Datos** en `~/fishcounter_datos/sesiones/AAAA-MM-DD_HH-MM-SS/`: `conteo.csv` (una fila por cada
+  cambio del conteo), `sesion.json` (resumen y conteo final) y las grabaciones.
+- **Grabar video**: la imagen de la cámara sin dibujos, en MJPEG (calidad 95, ~4-5 GB por hora a
+  1280x720 y 30 fps), con un `.json` de los ajustes de cámara. Es para construir el dataset de truchas.
+- **Arranque al encender**: una vez, `sudo bash ~/Fish_Counter_opt/tools/instalar_pi.sh` y
+  `sudo reboot`. Inicia sesión sola en la consola y abre el contador; «Salir» deja la consola y
+  «Apagar» apaga la Pi. Desde la PC:
+
+  ```powershell
+  ssh -t fish@192.168.18.20 "sudo bash ~/Fish_Counter_opt/tools/instalar_pi.sh && sudo reboot"
+  ```
+
+- **Pantalla a 1280x720** (como la cámara): la interfaz se adapta sola al tamaño de la pantalla, y
+  enviar la imagen a la HDMI cuesta menos que a 1920x1080. Se fija en el arranque de la Pi:
+
+  ```powershell
+  ssh -t fish@192.168.18.20 "grep -q video=HDMI /boot/firmware/cmdline.txt || (sudo cp /boot/firmware/cmdline.txt /boot/firmware/cmdline.txt.bak && sudo sed -i 's/rootwait/rootwait video=HDMI-A-1:1280x720@60/' /boot/firmware/cmdline.txt) && sudo reboot"
+  ```
+
+  Para volver a 1920x1080: `sudo cp /boot/firmware/cmdline.txt.bak /boot/firmware/cmdline.txt` y
+  `sudo reboot`.
+
+## Calibración antes de una prueba real
+
+Hay tres niveles. Los dos primeros se hacen con la interfaz de la Pi; el tercero necesita grabaciones.
+
+### Nivel 1: cámara y canal
+
+1. **Retroiluminación**: el fondo del canal debe verse blanco y parejo, sin manchas brillantes ni
+   sombras. El método busca peces oscuros sobre fondo claro.
+2. **Cámara perpendicular** al canal, con el canal llenando la imagen y sus bordes fuera del
+   rectángulo gris (la ROI).
+3. **Dirección de los peces**: el modelo de movimiento espera que crucen **de izquierda a derecha**.
+   Si no, girar la cámara o usar «Voltear imagen» en los ajustes.
+4. **Enfoque**: en «AJUSTES DE CAMARA Y PERFIL», girar el anillo del lente hasta llenar la barra de
+   nitidez (verde), con algo con detalle dentro del agua.
+
+### Nivel 2: imagen
+
+5. **Exposición corta**, entre 1000 y 4000 µs, para que un pez nadando no salga movido. (En modo
+   automático, en una habitación, eligió 33 000 µs: demasiado.)
+6. **Ganancia**: subirla hasta que el canal vacío se vea claro sin quemarse. El algoritmo lleva el
+   fondo al nivel 200 y considera pez lo que quede por debajo de 146.
+7. **Fijar todo**: «FIJAR LOS VALORES ACTUALES» y luego «APLICAR». El aviso naranja de valores
+   automáticos debe desaparecer.
+8. **Cuadros por segundo**: en FCDataZJU cada pez aparecía en unos 3 cuadros al cruzar. Si los peces
+   son más rápidos, subir a 40-60 cuadros/s.
+9. **Fondo**: arrancar, o pulsar «VOLVER A ESTIMAR EL FONDO», sólo con el canal **vacío y con el
+   agua corriendo**.
+
+### Nivel 3: grabaciones, perfil y validación
+
+10. **Grabar videos** con «GRABAR VIDEO», con los ajustes definitivos, truchas reales, varias tallas y
+    densidades. **Contar a mano cada lote** antes de soltarlo y anotar el total junto al nombre del
+    video. Separar algunos videos **sólo para la prueba final** (no usarlos para calibrar).
+11. **Revisar la segmentación en la PC**: copiar una grabación de la Pi y abrirla en la interfaz
+    completa para ver la salida de cada técnica:
+
+    ```powershell
+    scp fish@192.168.18.20:fishcounter_datos/sesiones/<sesion>/<grabacion>.avi .
+    .\fcounter\Scripts\python -m fishcounter <grabacion>.avi
+    ```
+
+    En el panel de ajustes revisar **umbral**, **área mínima** y **márgenes de la ROI**; guardar con
+    «Guardar como nuevo pez…» y copiar ese JSON a `~/Fish_Counter_opt/perfiles/` de la Pi.
+12. **Recalibrar el movimiento**: el perfil de trucha todavía es una copia del de lubina, incluidas las
+    velocidades y tallas (`c0`…`c4`, `sx`, `pob_w`…). La función existe
+    (`fishcounter/core/calibracion.py`) y necesita al menos **150 pares y 40 ternas de peces
+    aislados** vistos en cuadros seguidos. **Pendiente**: un comando que la aplique a las grabaciones
+    (el único script que la usa, `conteo_v3/calibrar_movimiento.py`, está atado a FCDataZJU).
+13. **Validar**: contar los videos de prueba y comparar con el conteo a mano:
+
+    ```powershell
+    .\fcounter\Scripts\python -m fishcounter.cli video1.avi video2.avi video3.avi --pez <id-del-perfil>
+    ```
+
+    Sólo entonces marcar el perfil como `"estado": "calibrado"`. **Pendiente**: un comando que compare
+    solo con los conteos a mano y calcule el error de todos los videos.
+
+Antes de medir tiempos o hacer una prueba larga, **revisar la refrigeración de la Pi**: a 84-86 °C
+baja la frecuencia del procesador y puede perder cuadros.
 
 ## Medir el tiempo por cuadro
 

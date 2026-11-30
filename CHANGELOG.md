@@ -5,6 +5,24 @@ Versionado semántico (`MAYOR.MENOR.PARCHE`). La versión vive en `fishcounter/_
 - **MENOR**: funciones nuevas que no cambian el conteo.
 - **PARCHE**: correcciones.
 
+## 1.3.0 - 2026-11-30
+### Añadido
+- `fishcounter/vivo/`: conteo en vivo a pantalla completa en la HDMI de la Raspberry Pi (OpenCV con Qt
+  «linuxfb», sin escritorio), con botones para ratón o pantalla táctil, teclas y la misma pantalla en
+  una página web. Reemplaza el `vivo.py` mínimo que sólo estaba en la Pi.
+- Grabación de la cámara para el dataset (MJPEG, sin perder cuadros aunque el conteo se atrase).
+- Registro por sesión: `conteo.csv` con cada cambio del conteo y `sesion.json` con el resumen.
+- El conteo corre en su propio hilo y la pantalla en el principal: el video no se detiene mientras se
+  cuenta un cuadro difícil, y el conteo no espera al dibujo. Mismo conteo que sin hilos.
+- Pantalla con los colores de la interfaz de la PC y letras FreeType (DejaVu Sans) con tildes; se
+  redibuja por zonas (~2-3 ms por vez en la Pi) y muestra cuántas veces por segundo se redibuja.
+- Ajustes de cámara (exposición, ganancia, balance, cuadros/s, volteo), «fijar los valores actuales»
+  y ayuda de enfoque; perfil de pez. Se guardan para el siguiente arranque.
+- `tools/instalar_pi.sh` y `tools/arrancar_vivo.sh`: arranque automático al encender y botón de apagar.
+### Sin cambios
+- El algoritmo y el conteo de videos son idénticos a 1.2.0. En vivo, el fondo sale de los primeros
+  segundos y no de todo el video, así que el conteo puede diferir del de `fishcounter.cli`.
+
 ## 1.2.0 - 2026-11-24
 ### Rendimiento
 - En una Raspberry Pi 5, de 19,4 a 9,4 ms por cuadro de media; el más lento, de 202 a 108 ms.
