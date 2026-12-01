@@ -160,6 +160,19 @@ class Interfaz(unittest.TestCase):
         self.assertFalse(self.v.aviso.isVisible())
         self.assertEqual(self.final(), 4)
 
+    def test_perfil_vertical_gira_el_video(self):
+        """Con un perfil vertical (canal pi5) el video horizontal se gira 90° y cuenta igual que la CLI."""
+        from fishcounter.cli import contar
+        self.v.c_pez.setCurrentIndex(self.v.c_pez.findData("juguete"))
+        self.abrir()
+        self.assertIn("girado 90°", self.v.l_video.text())
+        self.assertIn("720×1280", self.v.l_video.text())
+        self.assertFalse(self.v.aviso.isVisible())
+        self.assertEqual(self.final(), contar(str(self.ruta), pf.cargar("juguete")).conteo.total)
+        self.v.c_pez.setCurrentIndex(self.v.c_pez.findData("lubina"))     # horizontal: sin girar
+        self.assertTrue(esperar(lambda: "girado" not in self.v.l_video.text() and self.v.t._k == 0))
+        self.assertEqual(self.final(), 4)
+
     def test_cambiar_de_pez_reinicia(self):
         self.abrir()
         self.final()

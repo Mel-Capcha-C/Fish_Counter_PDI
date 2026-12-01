@@ -15,22 +15,41 @@ class VideoInvalido(RuntimeError):
     pass
 
 
+GIROS = {90: cv2.ROTATE_90_CLOCKWISE, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+
+
+def giro_para(ancho: int, alto: int, p: Perfil) -> int:
+    """Giro que pone un video en la orientación del perfil: 90° a la derecha si el perfil es vertical y
+    el video horizontal (en la instalación de la Pi los peces SUBEN en la cámara; girado, avanzan hacia la
+    derecha, que es como los sigue el algoritmo). 0 si ya coinciden."""
+    if (alto > ancho) == (p.alto > p.ancho):
+        return 0
+    return 90 if p.alto > p.ancho else 270
+
+
 class LectorVideo:
     """Saltar con CAP_PROP_POS_FRAMES no es exacto en mp4: se comprueba con una firma del cuadro
-    (guardada la primera vez que se leyó en orden) y, si no coincide, se relee desde el inicio."""
+    (guardada la primera vez que se leyó en orden) y, si no coincide, se relee desde el inicio.
 
-    def __init__(self, ruta: str | Path):
+    ``giro`` (0, 90 o 270) gira cada cuadro al leerlo; ``ancho`` y ``alto`` son los del video ya girado.
+    """
+
+    def __init__(self, ruta: str | Path, giro: int = 0):
         self.ruta = str(ruta)
+        self.giro = giro if giro in GIROS else 0
         self._cap = None
         self._sig = 0                      # índice del próximo cuadro
         self._firmas: dict[int, int] = {}
         self._ultimo: tuple[int, np.ndarray] | None = None
         self._previo: tuple[int, np.ndarray] | None = None    # el tracking pide también el cuadro k-1
+        self._firma_ultima = 0
         self._abrir()
         self.ancho = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         self.alto = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         self.fps = float(self._cap.get(cv2.CAP_PROP_FPS)) or 30.0
         self.total = int(self._cap.get(cv2.CAP_PROP_FRAME_COUNT))   # se corrige en ``contar_cuadros``
+        if self.giro:
+            self.ancho, self.alto = self.alto, self.ancho
 
     def _abrir(self):
         if self._cap is not None:
@@ -44,8 +63,10 @@ class LectorVideo:
         ok, f = self._cap.read()
         if not ok:
             return None
-        f_ = zlib.crc32(f[::16, ::16].tobytes())
+        f_ = self._firma_ultima = zlib.crc32(f[::16, ::16].tobytes())
         self._firmas.setdefault(self._sig, f_)
+        if self.giro:
+            f = cv2.rotate(f, GIROS[self.giro])
         self._previo, self._ultimo = self._ultimo, (self._sig, f)
         self._sig += 1
         return f
@@ -77,7 +98,8 @@ class LectorVideo:
                 self._cap.set(cv2.CAP_PROP_POS_FRAMES, k)
                 self._sig = k
                 f = self._siguiente()
-                if f is not None and zlib.crc32(f[::16, ::16].tobytes()) == esperada:
+                # la firma se calcula sobre el cuadro sin girar (dentro de _siguiente)
+                if f is not None and self._firma_ultima == esperada:
                     return f
             self._abrir()
         while self._sig <= k:

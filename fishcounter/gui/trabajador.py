@@ -14,7 +14,7 @@ from PySide6.QtCore import QThread, Signal
 from ..core import vistas
 from ..core.motor import Motor, es_caso
 from ..core.perfil import Perfil
-from ..core.video import LectorVideo, VideoInvalido, estimar_fondo
+from ..core.video import LectorVideo, VideoInvalido, estimar_fondo, giro_para
 
 
 DIBUJO_MIN = 1 / 12            # s entre dibujos al reproducir: el conteo tiene prioridad
@@ -170,11 +170,20 @@ class Trabajador(QThread):
     def _preparar(self):
         p, v = self.perfil, self._lector
         self._poner_jugando(False)
+        # Misma orientación que el perfil, como en vivo y en la línea de comandos: con un perfil vertical
+        # (canal pi5) un video horizontal de la cámara se gira 90° a la derecha (los peces suben en la
+        # cámara; girados, avanzan hacia la derecha, como los sigue el algoritmo).
+        crudo = (v.alto, v.ancho) if v.giro else (v.ancho, v.alto)
+        giro = giro_para(*crudo, p)
+        if giro != v.giro:
+            v.cerrar()
+            v = self._lector = LectorVideo(v.ruta, giro)
+            self._motor, self._k = None, -1
         if p.roi_x0 + p.roi_der >= v.ancho - 16 or p.roi_y0 + p.roi_inf >= v.alto - 16:
             self._motor = None
             self.error.emit(f"La ROI del perfil no cabe en este video ({v.ancho}x{v.alto}).")
             return
-        clave = (v.ruta, p.roi_x0, p.roi_y0, p.roi_der, p.roi_inf, p.fondo_cuadros)
+        clave = (v.ruta, v.giro, p.roi_x0, p.roi_y0, p.roi_der, p.roi_inf, p.fondo_cuadros)
         if clave != self._clave_fondo:
             self._fondo = None
 
@@ -185,7 +194,8 @@ class Trabajador(QThread):
             if fondo is None:
                 return
             self._fondo, self._clave_fondo = fondo, clave
-        self.video_abierto.emit(dict(ruta=v.ruta, ancho=v.ancho, alto=v.alto, fps=v.fps, total=v.total))
+        self.video_abierto.emit(dict(ruta=v.ruta, ancho=v.ancho, alto=v.alto, fps=v.fps, total=v.total,
+                                     giro=v.giro))
         self._nuevo_motor()
 
     def _nuevo_motor(self):

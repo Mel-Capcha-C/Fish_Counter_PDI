@@ -27,6 +27,10 @@ Versionado semántico (`MAYOR.MENOR.PARCHE`). La versión vive en `fishcounter/_
   0 y queda en la sesión. Si la cámara se desconecta, `rpicam-vid` sigue vivo y reintentando sin dar
   error; antes la pantalla seguía mostrando la última imagen y los últimos fps (pasó el 2026-11-30 con una
   grabación que quedó vacía).
+- El giro también en la PC: `LectorVideo(ruta, giro)` gira cada cuadro al leerlo, y la línea de comandos
+  (`--giro auto|0|90|270`) y la interfaz de la PC giran solas un video horizontal cuando el perfil es
+  vertical (`core.video.giro_para`). La interfaz lo indica junto al nombre del video. Antes la PC contaba
+  las grabaciones de la cámara sin girar (los peces subían y el tracking los perdía) o las bloqueaba.
 ### Formato de perfiles
 - Esquema 2: los canales tienen `roi_der` y `roi_inf`. Un canal del esquema 1 se lee con ambos en 0.
   Por la regla de versiones, cambiar el formato de los perfiles es versión MAYOR al publicar.

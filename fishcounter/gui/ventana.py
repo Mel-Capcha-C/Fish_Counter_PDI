@@ -303,8 +303,12 @@ class Ventana(QMainWindow):
 
     def _video(self, d):
         self.info = d
-        self.l_video.setText(f"{Path(d['ruta']).name}  ·  {d['ancho']}×{d['alto']}  ·  {d['fps']:.0f} fps  ·  {d['total']} cuadros")
-        self.l_video.setToolTip(d["ruta"])
+        giro = f"  ·  girado {d['giro']}° (los peces suben en la cámara)" if d.get("giro") else ""
+        self.l_video.setText(f"{Path(d['ruta']).name}  ·  {d['ancho']}×{d['alto']}  ·  {d['fps']:.0f} fps  ·  "
+                             f"{d['total']} cuadros{giro}")
+        self.l_video.setToolTip(d["ruta"] + ("\nSe gira 90° a la derecha para que el perfil vertical lo cuente "
+                                             "de izquierda a derecha, igual que en la Raspberry Pi."
+                                             if d.get("giro") else ""))
         self.linea.setRange(0, max(d["total"] - 1, 0))
         self.marco.setCurrentIndex(1)
 
