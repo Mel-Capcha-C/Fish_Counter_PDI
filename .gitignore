@@ -30,3 +30,6 @@ explicacion/
 *.pem
 *.ppk
 id_*
+
+# Grabaciones y sesiones del contador en vivo (copiadas de la Raspberry Pi)
+datos_juguete/

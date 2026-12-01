@@ -1,0 +1,24 @@
+{
+ "version_esquema": 2,
+ "tipo": "canal",
+ "id": "pi5",
+ "nombre": "Canal de la Raspberry Pi 5 (IMX477)",
+ "valores": {
+  "ancho": 720,
+  "alto": 1280,
+  "roi_x0": 15,
+  "roi_y0": 81,
+  "roi_der": 31,
+  "roi_inf": 127,
+  "fondo_cuadros": 60,
+  "nivel": 200.0,
+  "gauss": 3,
+  "max_perdidos": 1,
+  "vistas_por_pez": 2.8,
+  "margen_entrada": 30.0,
+  "margen_salida": 40.0,
+  "borde": 4.0,
+  "vistas_min": 2
+ },
+ "nota": "Cámara instalada (2026-11-30): los peces suben en la cámara; la imagen se gira 90° a la derecha para que avancen de izquierda a derecha, por eso el canal es vertical (720x1280). La ROI es la que se ajustó a mano en la Pi (izq. 81, sup. 31, der. 127, inf. 15 en la imagen sin girar), girada. El resto copia FCDataZJU hasta calibrar."
+}

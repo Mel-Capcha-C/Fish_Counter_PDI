@@ -170,11 +170,11 @@ class Trabajador(QThread):
     def _preparar(self):
         p, v = self.perfil, self._lector
         self._poner_jugando(False)
-        if p.roi_x0 >= v.ancho - 16 or p.roi_y0 >= v.alto - 16:
+        if p.roi_x0 + p.roi_der >= v.ancho - 16 or p.roi_y0 + p.roi_inf >= v.alto - 16:
             self._motor = None
             self.error.emit(f"La ROI del perfil no cabe en este video ({v.ancho}x{v.alto}).")
             return
-        clave = (v.ruta, p.roi_x0, p.roi_y0, p.fondo_cuadros)
+        clave = (v.ruta, p.roi_x0, p.roi_y0, p.roi_der, p.roi_inf, p.fondo_cuadros)
         if clave != self._clave_fondo:
             self._fondo = None
 

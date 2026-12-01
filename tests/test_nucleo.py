@@ -48,6 +48,56 @@ class Perfiles(unittest.TestCase):
             with self.assertRaises(pf.PerfilInvalido, msg=c):
                 p.con(**c)
 
+    def test_margenes_derecho_e_inferior(self):
+        p = pf.cargar("lubina")
+        self.assertEqual((p.roi_der, p.roi_inf), (0, 0))
+        f = np.zeros((p.alto, p.ancho, 3), np.uint8)
+        self.assertEqual(f[p.recorte].shape[:2], (p.alto - p.roi_y0, p.ancho - p.roi_x0))  # como antes
+        q = p.con(roi_der=100, roi_inf=20)
+        self.assertEqual(f[q.recorte].shape[:2], (p.alto - p.roi_y0 - 20, p.ancho - p.roi_x0 - 100))
+        self.assertAlmostEqual(q.fx, 1280 / (p.ancho - p.roi_x0 - 100))
+        with self.assertRaises(pf.PerfilInvalido):
+            p.con(roi_x0=640, roi_der=640)
+
+    def test_guardar_roi(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for f in pf.CARPETA.glob("*.json"):
+                (d / f.name).write_bytes(f.read_bytes())
+            roi = dict(roi_x0=10, roi_y0=0, roi_der=150, roi_inf=5)
+            with self.assertRaises(pf.PerfilInvalido):                 # el canal del dataset no se toca
+                pf.guardar_roi("lubina", roi, d)
+            q = pf.guardar_roi("juguete", roi, d)
+            self.assertEqual({k: getattr(q, k) for k in pf.ROI}, roi)
+            canal = json.loads((d / "canal_pi5.json").read_text(encoding="utf8"))
+            self.assertEqual(canal["valores"]["roi_der"], 150)          # va al canal, no al pez
+            self.assertEqual(pf.cargar("lubina", d).valores, pf.cargar("lubina").valores)
+            with self.assertRaises(pf.PerfilInvalido):                 # no deja imagen
+                pf.guardar_roi("juguete", dict(roi, roi_x0=1200), d)
+
+    def test_detectar_roi(self):
+        from fishcounter.core import roi
+        g = np.full((720, 1280), 200, np.float32)
+        self.assertEqual(roi.detectar(g), dict(roi_x0=0, roi_y0=0, roi_der=0, roi_inf=0))
+        g[:, 1140:1170] = 5                                            # línea negra a la derecha
+        g[:25] = 10                                                    # riel arriba
+        g[300:310, 500:505] = 0                                        # mota de polvo: no cuenta
+        self.assertEqual(roi.detectar(g), dict(roi_x0=0, roi_y0=33, roi_der=148, roi_inf=0))
+        g[:, 600:620] = 0                                              # otra línea al medio: no queda la mitad
+        self.assertIsNone(roi.detectar(g))
+
+    def test_canal_del_esquema_1_sin_margenes(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for f in pf.CARPETA.glob("*.json"):
+                (d / f.name).write_bytes(f.read_bytes())
+            r = d / "canal_fcdatazju.json"
+            x = json.loads(r.read_text(encoding="utf8"))
+            x["version_esquema"] = 1
+            del x["valores"]["roi_der"], x["valores"]["roi_inf"]
+            r.write_text(json.dumps(x), encoding="utf8")
+            self.assertEqual(pf.cargar("lubina", d).valores, pf.cargar("lubina").valores)
+
     def test_guardar_no_sobrescribe(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)

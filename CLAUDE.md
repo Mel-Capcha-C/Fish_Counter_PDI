@@ -4,6 +4,10 @@ Contador de peces (objetivo final: **truchas**) para un canal retroiluminado, co
 de imágenes clásico. Instalación, estructura, técnicas y benchmarks: ver `README.md` y `CHANGELOG.md`.
 Este archivo guarda lo que NO está en el código: reglas, decisiones, estado y próximos pasos.
 
+**Leer también `CLAUDE_HP.md`**: trabajo hecho desde la PC «hp» (2026-11-26 a 2026-12-01): cámara
+IMX477 en la Pi, conteo en vivo (`fishcounter/vivo/`), ROI de cuatro márgenes, giro de 90° (los peces
+suben en la cámara), perfil `juguete` sin calibrar y lo que falta.
+
 ## Cómo trabajar con el usuario
 
 - Estudiante de procesamiento digital de imágenes. Escribe en español o inglés: responder en el idioma
@@ -60,7 +64,10 @@ Publicar una versión: pruebas en verde, `__version__` en `fishcounter/__init__.
   (33 pruebas; `test_pipeline.py` es del prototipo viejo). En consola sin pantalla usar
   `QT_QPA_PLATFORM=offscreen`. El aviso "moov atom not found" de una prueba es esperado.
 - Interfaz: `fcounter\Scripts\python -m fishcounter [video]`.
-- Raspberry Pi 5 (8 GB, ventilador): `fish@192.168.18.20`, Python 3.13.5, OpenCV 4.10 del sistema.
+- Raspberry Pi 5 (8 GB, ventilador): usuario `fish`, Python 3.13.5, OpenCV 4.10 del sistema. Se accede con
+  el atajo `ssh pi5` / `scp archivo pi5:~/...` (en `~/.ssh/config`, llave `~/.ssh/pi_claude`). La IP cambia
+  según la red: si `ssh pi5` no conecta, pedir la IP nueva al usuario, actualizar `HostName` bajo `Host pi5`
+  y comprobar que la huella del host coincide antes de aceptarla.
   `~/Fish_Counter_PDI` tiene el código original y los videos m4, m8, m21, m26; `~/Fish_Counter_opt` el
   optimizado (con enlace a esos videos). La llave SSH es propia de cada PC: desde otra PC hay que crear
   e instalar una nueva. El código se copia a la Pi con scp (no hay git allí).
@@ -80,8 +87,10 @@ Publicar una versión: pruebas en verde, `__version__` en `fishcounter/__init__.
 
 ## Límites conocidos
 
-- Sólo 1280x720 (el conteo se bloquea con otra resolución).
-- El fondo se estima con el video entero: no sirve tal cual en vivo.
+- El video debe medir lo que dice el perfil (el conteo se bloquea si no): 1280x720 en FCDataZJU;
+  720x1280 en el canal `pi5` (imagen girada 90°).
+- El algoritmo sólo sigue peces de izquierda a derecha (por eso se gira la imagen en la Pi).
+- Con un video, el fondo se estima con el video entero; en vivo, con los primeros 3 s del canal vacío.
 - No se ha medido la captura de cámara; los fps reales de FCDataZJU no se confirmaron (30 en el archivo,
   posiblemente 10).
 - El perfil de trucha (`perfiles/pez_trucha.json`) no está calibrado; el de carpín está calibrado sólo en parte.
@@ -89,9 +98,9 @@ Publicar una versión: pruebas en verde, `__version__` en `fishcounter/__init__.
 
 ## Próximos pasos (en este orden)
 
-1. **Prueba con cámara en vivo en la Pi 5**: medir captura + procesamiento y su retraso; fondo en vivo
-   (canal vacío o primeros segundos, actualizado en el tiempo); liberar trayectorias viejas. Falta saber
-   el modelo de cámara y cómo se conecta (USB o CSI).
+1. **Prueba con cámara en vivo en la Pi 5**: hecha en parte (ArduCam IMX477 por CSI, `fishcounter.vivo`,
+   fondo con los primeros segundos; ver `CLAUDE_HP.md`). Falta: medir el retraso total, actualizar el
+   fondo en el tiempo, liberar trayectorias viejas y entender los cuadros perdidos.
 2. **Dataset de truchas y calibración**: grabar con la cámara, iluminación y fps definitivos; varias
    tallas y densidades; conteo manual de cada video; separar videos sólo para prueba.
 3. **Interfaz v2**: lista de eventos, gráfico, diagnóstico, exportar y asistente de recalibración (el

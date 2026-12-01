@@ -314,7 +314,8 @@ class Ampliado(QWidget):
         if t.roi or not self.grupo.tecnicas[self.i].roi:
             return dato.rgb, self._origen(t)
         x, y = self.roi
-        return dato.rgb[y:, x:], self.roi
+        h, w = self.datos[self.i].rgb.shape[:2]          # tamaño de la ROI (incluye márgenes derecho e inferior)
+        return dato.rgb[y:y + h, x:x + w], self.roi
 
     def refrescar(self):
         if not self.datos:

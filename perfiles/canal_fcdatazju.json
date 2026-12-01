@@ -1,5 +1,5 @@
 {
- "version_esquema": 1,
+ "version_esquema": 2,
  "tipo": "canal",
  "id": "fcdatazju",
  "nombre": "Canal FCDataZJU",
@@ -8,6 +8,8 @@
   "alto": 720,
   "roi_x0": 66,
   "roi_y0": 36,
+  "roi_der": 0,
+  "roi_inf": 0,
   "fondo_cuadros": 60,
   "nivel": 200.0,
   "gauss": 3,

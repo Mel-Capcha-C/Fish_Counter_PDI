@@ -109,7 +109,7 @@ def estimar_fondo(video: LectorVideo, p: Perfil,
         if f is None:
             break
         if k in idx:
-            L.append(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)[p.roi_y0:, p.roi_x0:])
+            L.append(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)[p.recorte])
         if progreso and k % 25 == 0 and not progreso(.4 + .6 * k / total):
             return None
     video._abrir()

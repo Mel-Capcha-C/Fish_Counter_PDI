@@ -13,7 +13,7 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-VERSION_ESQUEMA = 1
+VERSION_ESQUEMA = 2
 CARPETA = Path(__file__).resolve().parents[2] / "perfiles"
 
 PREPROCESAMIENTO, SEGMENTACION, SEPARACION, TRACKING, OCLUSIONES = (
@@ -57,6 +57,10 @@ PARAMETROS: tuple[Parametro, ...] = (
        "Píxeles que se descartan a la izquierda (pared del canal).", "px"),
     _p("roi_y0", PREPROCESAMIENTO, "ROI: margen superior", int, 0, 2000, 1, CANAL,
        "Píxeles que se descartan arriba (riel del canal).", "px"),
+    _p("roi_der", PREPROCESAMIENTO, "ROI: margen derecho", int, 0, 2000, 1, CANAL,
+       "Píxeles que se descartan a la derecha (pared o borde del canal). 0 = hasta el borde.", "px"),
+    _p("roi_inf", PREPROCESAMIENTO, "ROI: margen inferior", int, 0, 2000, 1, CANAL,
+       "Píxeles que se descartan abajo. 0 = hasta el borde.", "px"),
     _p("fondo_cuadros", PREPROCESAMIENTO, "Cuadros para el fondo", int, 5, 300, 1, CANAL,
        "Cuadros repartidos por el video cuya mediana temporal estima el fondo vacío."),
     _p("nivel", PREPROCESAMIENTO, "Nivel del fondo corregido", float, 100, 250, 1, CANAL,
@@ -178,12 +182,18 @@ class Perfil:
 
     # ------------------------------------------------------------- geometría
     @property
+    def recorte(self) -> tuple[slice, slice]:
+        """(filas, columnas) del cuadro que forman la ROI. Sin margen derecho o inferior llega hasta el
+        borde, igual que el antiguo ``[roi_y0:, roi_x0:]``."""
+        return slice(self.roi_y0, -self.roi_inf or None), slice(self.roi_x0, -self.roi_der or None)
+
+    @property
     def fx(self) -> float:
-        return 1280 / (self.ancho - self.roi_x0)
+        return 1280 / (self.ancho - self.roi_x0 - self.roi_der)
 
     @property
     def fy(self) -> float:
-        return 720 / (self.alto - self.roi_y0)
+        return 720 / (self.alto - self.roi_y0 - self.roi_inf)
 
     @property
     def umbrales(self) -> tuple[int, int, int]:
@@ -220,7 +230,7 @@ def validar(v: dict) -> None:
         raise PerfilInvalido("Los umbrales de distancia deben decrecer: global > 2.º > 3.º")
     if v["quietos_min"] > v["quietos_ventana"]:
         raise PerfilInvalido("Estáticos: los cuadros oscuros no pueden superar la ventana")
-    if v["roi_x0"] >= v["ancho"] - 16 or v["roi_y0"] >= v["alto"] - 16:
+    if v["roi_x0"] + v["roi_der"] >= v["ancho"] - 16 or v["roi_y0"] + v["roi_inf"] >= v["alto"] - 16:
         raise PerfilInvalido("La ROI no deja imagen que analizar")
 
 
@@ -230,6 +240,9 @@ def _migrar(d: dict) -> dict:
     ver = d.get("version_esquema", 0)
     if ver > VERSION_ESQUEMA:
         raise PerfilInvalido(f"El perfil usa el esquema {ver}; esta versión sólo entiende hasta {VERSION_ESQUEMA}")
+    if ver < 2 and d.get("tipo") == "canal":           # 2: márgenes derecho e inferior de la ROI
+        d["valores"].setdefault("roi_der", 0)
+        d["valores"].setdefault("roi_inf", 0)
     return d
 
 
@@ -255,6 +268,39 @@ def cargar(id_: str, carpeta: Path = CARPETA) -> Perfil:
     v = {p.clave: p.tipo(v[p.clave]) for p in PARAMETROS if p.clave in v}
     validar(v)
     return Perfil(pez["id"], pez["nombre"], pez["estado"], v, pez.get("nota", ""))
+
+
+ROI = ("roi_x0", "roi_y0", "roi_der", "roi_inf")
+CANALES_FIJOS = {"fcdatazju"}            # canal del dataset: su ROI no se cambia desde la cámara
+
+
+def _escribir(ruta: Path, d: dict) -> None:
+    tmp = ruta.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n", encoding="utf8")
+    tmp.replace(ruta)
+
+
+def guardar_roi(id_: str, roi: dict, carpeta: Path = CARPETA) -> Perfil:
+    """Guarda los márgenes de la ROI y devuelve el perfil con ellos.
+
+    Van al canal del pez; o al propio pez si él ya define alguno (perfiles creados con «Guardar como»).
+    El canal de FCDataZJU no se cambia (lanza PerfilInvalido).
+    """
+    ruta_pez = carpeta / f"pez_{id_}.json"
+    if not ruta_pez.exists():
+        raise PerfilInvalido(f"No existe el perfil «{id_}»")
+    pez = _leer(ruta_pez)
+    roi = {k: int(roi[k]) for k in ROI}
+    en_pez = any(k in pez["valores"] for k in ROI)
+    if not en_pez and pez["canal"] in CANALES_FIJOS:
+        raise PerfilInvalido(f"El perfil «{id_}» usa el canal «{pez['canal']}» del dataset: su ROI no se cambia")
+    validar({**cargar(id_, carpeta).valores, **roi})
+    ruta = ruta_pez if en_pez else carpeta / f"canal_{pez['canal']}.json"
+    d = pez if en_pez else _leer(ruta)
+    d["valores"].update(roi)
+    d["version_esquema"] = VERSION_ESQUEMA
+    _escribir(ruta, d)
+    return cargar(id_, carpeta)
 
 
 def guardar_como(p: Perfil, id_: str, nombre: str, canal: str = "fcdatazju", carpeta: Path = CARPETA) -> Path:

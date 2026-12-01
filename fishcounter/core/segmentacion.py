@@ -23,7 +23,7 @@ class Mancha:
 
 def recortar(bgr: np.ndarray, p: Perfil) -> np.ndarray:
     """Recorte de la ROI y conversión a luminancia."""
-    return cv2.cvtColor(bgr[p.roi_y0:, p.roi_x0:], cv2.COLOR_BGR2GRAY)
+    return cv2.cvtColor(bgr[p.recorte], cv2.COLOR_BGR2GRAY)
 
 
 def ganancia(fondo: np.ndarray, p: Perfil) -> np.ndarray:

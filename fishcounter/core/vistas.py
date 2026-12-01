@@ -132,7 +132,8 @@ class Contexto:
 # ---------------------------------------------------------------- preprocesamiento
 def v_original(c):
     im = cv2.cvtColor(c.bgr, cv2.COLOR_BGR2RGB)
-    cv2.rectangle(im, (c.p.roi_x0, c.p.roi_y0), (im.shape[1] - 2, im.shape[0] - 2), NARANJA, 2)
+    cv2.rectangle(im, (c.p.roi_x0, c.p.roi_y0), (im.shape[1] - 2 - c.p.roi_der, im.shape[0] - 2 - c.p.roi_inf),
+                  NARANJA, 2)
     return Imagen(im, cv2.cvtColor(c.bgr, cv2.COLOR_BGR2GRAY))
 
 

@@ -10,7 +10,7 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ))
 from fishcounter.core import perfil as pf  # noqa: E402
 
-CANAL = dict(ancho=1280, alto=720, roi_x0=66, roi_y0=36, fondo_cuadros=60, nivel=200.0, gauss=3,
+CANAL = dict(ancho=1280, alto=720, roi_x0=66, roi_y0=36, roi_der=0, roi_inf=0, fondo_cuadros=60, nivel=200.0, gauss=3,
              max_perdidos=1, vistas_por_pez=2.8, margen_entrada=30.0, margen_salida=40.0, borde=4.0,
              vistas_min=2)
 PEZ = dict(umbral=146, apertura=3, area_min=350, quietos_ventana=10, quietos_min=6, quietos_fraccion=.6,
@@ -36,7 +36,7 @@ def escribir(nombre, d):
 
 def main():
     lub = movimiento(json.load(open(RAIZ / "conteo_v3" / "movimiento_pixeles.json")))
-    escribir("canal_fcdatazju.json", dict(version_esquema=1, tipo="canal", id="fcdatazju",
+    escribir("canal_fcdatazju.json", dict(version_esquema=pf.VERSION_ESQUEMA, tipo="canal", id="fcdatazju",
                                           nombre="Canal FCDataZJU", valores=CANAL))
     escribir("pez_lubina.json", dict(
         version_esquema=1, tipo="pez", id="lubina", nombre="Lubina negra (Micropterus salmoides)", canal="fcdatazju",

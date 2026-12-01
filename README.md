@@ -19,6 +19,19 @@ Sin interfaz:
 fcounter\Scripts\python -m fishcounter.cli video.mp4 --pez lubina
 ```
 
+En vivo con la cámara de la Raspberry Pi (pantalla HDMI táctil, sesiones y grabación; sólo usa OpenCV):
+
+```bash
+python3 -m fishcounter.vivo                  # pantalla completa en la HDMI de la Pi
+python3 -m fishcounter.vivo --salida ambas   # además, desde otro equipo: http://<ip-de-la-pi>:8000
+fcounter\Scripts\python -m fishcounter.vivo video.mp4 --pez lubina   # en la PC, con un video
+```
+
+El fondo se estima con los primeros 3 s (`--fondo-s`): al arrancar, el canal debe estar vacío.
+Teclas: `g` grabar, `n` nueva sesión, `f` fondo, `c` cámara y perfil, `r` ROI, `q` salir.
+Sesiones y grabaciones en `~/fishcounter_datos/sesiones/`. Arranque automático: `tools/instalar_pi.sh`.
+Estado de la instalación real (cámara, giro de 90°, perfil `juguete`): ver `CLAUDE_HP.md`.
+
 Pruebas (las que usan el dataset se omiten si no está):
 
 ```bash
