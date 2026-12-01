@@ -11,9 +11,6 @@ Versionado semántico (`MAYOR.MENOR.PARCHE`). La versión vive en `fishcounter/_
   Se recorta con `Perfil.recorte`; `fx`/`fy` usan el ancho y alto que quedan.
 - Perfiles `canal_pi5` (canal real con la cámara IMX477; imagen volteada, margen derecho 150 para la línea
   negra) y `pez_juguete` (pruebas con peces de juguete; copia de trucha, sin calibrar).
-- `fishcounter.vivo` (traído de la Raspberry Pi, 1.3.0 allí): pantalla completa HDMI con botones táctiles,
-  hilos separados para cámara, conteo y dibujo, sesiones con CSV, grabación para el dataset, ajustes de
-  cámara, arranque automático (`tools/instalar_pi.sh`). Reemplaza al `fishcounter/vivo.py` de un archivo.
 - ROI desde la pantalla de la Pi («Zona analizada (ROI)», tecla `r`): márgenes con − y +, o tocando la
   imagen (se mueve el borde más cercano). Se guarda en el canal del perfil (`perfil.guardar_roi`; el
   canal de FCDataZJU no se cambia) y se aplica sin volver a estimar el fondo: el conteo sigue.
@@ -36,6 +33,24 @@ Versionado semántico (`MAYOR.MENOR.PARCHE`). La versión vive en `fishcounter/_
 ### Comprobado
 - Con márgenes 0 el recorte es el mismo de antes: los conteos de `Regresion` no cambian (m4 198, m8 495,
   m21 986) y `test_optimizacion` sigue igual.
+
+## 1.3.0 - 2026-11-30
+### Añadido
+- `fishcounter/vivo/`: conteo en vivo a pantalla completa en la HDMI de la Raspberry Pi (OpenCV con Qt
+  «linuxfb», sin escritorio), con botones para ratón o pantalla táctil, teclas y la misma pantalla en
+  una página web. Reemplaza el `vivo.py` mínimo que sólo estaba en la Pi.
+- Grabación de la cámara para el dataset (MJPEG, sin perder cuadros aunque el conteo se atrase).
+- Registro por sesión: `conteo.csv` con cada cambio del conteo y `sesion.json` con el resumen.
+- El conteo corre en su propio hilo y la pantalla en el principal: el video no se detiene mientras se
+  cuenta un cuadro difícil, y el conteo no espera al dibujo. Mismo conteo que sin hilos.
+- Pantalla con los colores de la interfaz de la PC y letras FreeType (DejaVu Sans) con tildes; se
+  redibuja por zonas (~2-3 ms por vez en la Pi) y muestra cuántas veces por segundo se redibuja.
+- Ajustes de cámara (exposición, ganancia, balance, cuadros/s, volteo), «fijar los valores actuales»
+  y ayuda de enfoque; perfil de pez. Se guardan para el siguiente arranque.
+- `tools/instalar_pi.sh` y `tools/arrancar_vivo.sh`: arranque automático al encender y botón de apagar.
+### Sin cambios
+- El algoritmo y el conteo de videos son idénticos a 1.2.0. En vivo, el fondo sale de los primeros
+  segundos y no de todo el video, así que el conteo puede diferir del de `fishcounter.cli`.
 
 ## 1.2.0 - 2026-11-24
 ### Rendimiento
