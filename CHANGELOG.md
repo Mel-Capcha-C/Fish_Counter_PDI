@@ -31,6 +31,22 @@ Versionado semántico (`MAYOR.MENOR.PARCHE`). La versión vive en `fishcounter/_
   (`--giro auto|0|90|270`) y la interfaz de la PC giran solas un video horizontal cuando el perfil es
   vertical (`core.video.giro_para`). La interfaz lo indica junto al nombre del video. Antes la PC contaba
   las grabaciones de la cámara sin girar (los peces subían y el tracking los perdía) o las bloqueaba.
+- `python -m fishcounter.calibrar`: aprende de grabaciones (sin etiquetas) el movimiento y la talla de los
+  peces (`c0`…`c4`, `sx`, `sx2`, `rho`, `my`, `sy`, `sy2`, `rhoy`, `slw`, `slh`, `pob_*`) con
+  `core/calibracion.py`, y escribe un perfil nuevo en estado «parcial». Si faltan peces aislados (150
+  pares, 40 ternas) lo dice y no guarda; un valor fuera del rango del perfil se lleva al límite y se avisa.
+- Calibración **automática** (`core/autocalibracion.py`, método por defecto de `calibrar`): no hacen falta
+  peces aislados. La dirección y la velocidad típicas salen de votar los desplazamientos entre cuadros
+  seguidos; con esa predicción cada pez se empareja con el del cuadro siguiente (asignación húngara,
+  descartando los casos dudosos) y se ajusta con la misma función `ajustar`, dos vueltas más con la
+  predicción ya ajustada. También mide `vistas_por_pez`. Avisa si los peces no van de izquierda a derecha.
+  El método anterior queda como `--metodo aislados`. Si los peces sólo recorrieron parte del canal y la
+  parábola del salto se vuelve absurda fuera de esa zona (negativa: el tracking fallaba), se usa un salto
+  constante. En FCDataZJU cuenta igual que la calibración a mano: lubina −1,21 % calibrada con un solo
+  video de 22 s (a mano, −1,27 %); carassius +0,40 % (a mano, +0,41 %).
+- `python -m fishcounter.validar`: compara el conteo de uno o varios perfiles con conteos a mano de una
+  tabla CSV o Excel (sin librerías extra) y da el error por video y total.
+- `perfil.guardar_como` acepta estado y nota; `perfil.canal_de`.
 ### Formato de perfiles
 - Esquema 2: los canales tienen `roi_der` y `roi_inf`. Un canal del esquema 1 se lee con ambos en 0.
   Por la regla de versiones, cambiar el formato de los perfiles es versión MAYOR al publicar.

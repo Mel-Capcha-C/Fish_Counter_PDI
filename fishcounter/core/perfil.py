@@ -303,8 +303,16 @@ def guardar_roi(id_: str, roi: dict, carpeta: Path = CARPETA) -> Perfil:
     return cargar(id_, carpeta)
 
 
-def guardar_como(p: Perfil, id_: str, nombre: str, canal: str = "fcdatazju", carpeta: Path = CARPETA) -> Path:
+def canal_de(id_: str, carpeta: Path = CARPETA) -> str:
+    """Canal (``canal_<id>.json``) que usa un perfil de pez."""
+    return _leer(carpeta / f"pez_{id_}.json")["canal"]
+
+
+def guardar_como(p: Perfil, id_: str, nombre: str, canal: str = "fcdatazju", carpeta: Path = CARPETA,
+                 estado: str = "editado", nota: str = "Creado desde la interfaz; sin validar.") -> Path:
     """Guarda los parámetros de pez con otro id. Nunca sobrescribe un perfil existente."""
+    if estado not in ESTADOS:
+        raise PerfilInvalido(f"Estado desconocido: {estado}")
     if not id_.replace("_", "").isalnum() or not id_.isascii():
         raise PerfilInvalido("El id sólo puede tener letras sin acento, números y _")
     ruta = carpeta / f"pez_{id_}.json"
@@ -315,7 +323,7 @@ def guardar_como(p: Perfil, id_: str, nombre: str, canal: str = "fcdatazju", car
     v = {q.clave: p.valores[q.clave] for q in PARAMETROS
          if q.ambito == PEZ or p.valores[q.clave] != base.get(q.clave)}
     d = dict(version_esquema=VERSION_ESQUEMA, tipo=PEZ, id=id_, nombre=nombre, canal=canal,
-             estado="editado", nota="Creado desde la interfaz; sin validar.", orden=90, valores=v)
+             estado=estado, nota=nota, orden=90, valores=v)
     with open(ruta, "w", encoding="utf8") as fh:
         json.dump(d, fh, ensure_ascii=False, indent=1)
     return ruta

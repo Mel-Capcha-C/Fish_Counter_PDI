@@ -35,7 +35,7 @@ Estado de la instalación real (cámara, giro de 90°, perfil `juguete`): ver `C
 Pruebas (las que usan el dataset se omiten si no está):
 
 ```bash
-fcounter\Scripts\python -m unittest tests.test_nucleo tests.test_optimizacion tests.test_interfaz tests.test_vivo
+fcounter\Scripts\python -m unittest tests.test_nucleo tests.test_optimizacion tests.test_interfaz tests.test_vivo tests.test_calibracion
 ```
 
 ## Estructura
@@ -184,21 +184,34 @@ Hay tres niveles. Los dos primeros se hacen con la interfaz de la Pi; el tercero
 
     En el panel de ajustes revisar **umbral**, **área mínima** y **márgenes de la ROI**; guardar con
     «Guardar como nuevo pez…» y copiar ese JSON a `~/Fish_Counter_opt/perfiles/` de la Pi.
-12. **Recalibrar el movimiento**: los perfiles `trucha` y `juguete` todavía son copias del de lubina,
-    incluidas las velocidades y tallas (`c0`…`c4`, `sx`, `pob_w`…), y con la imagen girada las
-    escalas cambian. La función existe (`fishcounter/core/calibracion.py`) y necesita al menos **150
-    pares y 40 ternas de peces aislados** vistos en cuadros seguidos, que avancen ≥ 50 px por cuadro
-    (con juguetes lentos quizá haya que saltar cuadros). Usar sólo grabaciones **giradas**.
-    **Pendiente**: un comando que la aplique a las grabaciones (el único script que la usa,
-    `conteo_v3/calibrar_movimiento.py`, está atado a FCDataZJU).
-13. **Validar**: contar los videos de prueba y comparar con el conteo a mano:
+12. **Calibrar el movimiento y la talla**: los perfiles `trucha` y `juguete` todavía son copias del de
+    lubina, incluidas las velocidades y tallas (`c0`…`c4`, `sx`, `pob_w`…). Con 1-2 minutos de video
+    de peces pasando **normalmente** (en grupo o solos; una carpeta entera o varios archivos; los
+    horizontales se giran solos):
 
     ```powershell
-    .\fcounter\Scripts\python -m fishcounter.cli video1.avi video2.avi video3.avi --pez <id-del-perfil>
+    .\fcounter\Scripts\python -m fishcounter.calibrar carpeta_de_videos --pez juguete --ver
+    .\fcounter\Scripts\python -m fishcounter.calibrar carpeta_de_videos --pez juguete --nuevo juguete_cal --nombre "Juguete calibrado"
     ```
 
-    Sólo entonces marcar el perfil como `"estado": "calibrado"`. **Pendiente**: un comando que compare
-    solo con los conteos a mano y calcule el error de todos los videos.
+    Método automático (por defecto): mide la **dirección y la velocidad** típicas votando los
+    desplazamientos entre cuadros, empareja cada pez con el del cuadro siguiente usando esa predicción
+    y ajusta cuánto avanzan, cuánto se desvían, cuánto cambian de forma, su talla y cuántas veces se ve
+    cada pez. Avisa si los peces no van de izquierda a derecha. `--metodo aislados` usa sólo peces
+    solos (hacen falta ≥150 pares y ≥40 ternas, con los peces pasando de uno en uno). `--ver` sólo
+    muestra el resultado. Escribe un perfil **nuevo** (estado «parcial»); el de partida no cambia, y la
+    segmentación y la separación se copian tal cual.
+13. **Validar** con videos que **no** se usaron para calibrar. La tabla (CSV o Excel) tiene una columna
+    «Video» (nombre o parte única del nombre, p. ej. `17-21-02`) y otra con el conteo a mano (la que
+    diga «real» o «mano», o `--columna`):
+
+    ```powershell
+    .\fcounter\Scripts\python -m fishcounter.validar "datos_juguete\Resumen Conteo.xlsx" --pez juguete juguete_cal
+    ```
+
+    Muestra cada video con el conteo a mano y el de cada perfil (y la diferencia), y un resumen: total,
+    error total en %, error medio por video y videos exactos. `--salida res.csv` lo guarda. Sólo
+    entonces marcar el perfil como `"estado": "calibrado"`.
 
 Antes de medir tiempos o hacer una prueba larga, **revisar la refrigeración de la Pi**: a 84-86 °C
 baja la frecuencia del procesador y puede perder cuadros.

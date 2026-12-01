@@ -70,8 +70,8 @@ Publicar una versión: pruebas en verde, `__version__` en `fishcounter/__init__.
 - PC (Windows): Python 3.13, entorno `fcounter/` (no está en git; recrearlo con `requirements.txt`).
 - Dataset FCDataZJU (no está en git) en `21601548/FCDataZJU/` con `MicropterusSalmoides/` (lubina, 26
   videos) y `CarassiusAuratus/` (carpín, 26 videos). Sin él, las pruebas de regresión se omiten.
-- Pruebas: `fcounter\Scripts\python -m unittest tests.test_nucleo tests.test_optimizacion tests.test_interfaz tests.test_vivo`
-  (51 pruebas; `test_pipeline.py` es del prototipo viejo). En consola sin pantalla usar
+- Pruebas: `fcounter\Scripts\python -m unittest tests.test_nucleo tests.test_optimizacion tests.test_interfaz tests.test_vivo tests.test_calibracion`
+  (60 pruebas; `test_pipeline.py` es del prototipo viejo). En consola sin pantalla usar
   `QT_QPA_PLATFORM=offscreen`. El aviso "moov atom not found" de una prueba es esperado.
 - Interfaz: `fcounter\Scripts\python -m fishcounter [video]`.
 - Raspberry Pi 5 (8 GB, ventilador): usuario `fish`, Python 3.13.5, OpenCV 4.10 del sistema. Cada PC
@@ -144,18 +144,44 @@ La prueba en vivo con la cámara ya se hizo en parte (IMX477, giro de 90°, ROI,
 
 1. **Refrigeración de la Pi** (lo hace el usuario) y, si el video sigue lento, pantalla a 1280x720
    (comando en el README).
-2. **Fijar exposición, ganancia y balance** y grabar más videos **girados** con juguetes aislados y en
-   grupo, contando a mano cada uno (niveles 1 y 2 de la guía de calibración del README).
+2. **Fijar exposición, ganancia y balance** y grabar más videos **girados** con juguetes que pasen **de
+   uno en uno** (para calibrar) y en grupo (para validar), contando a mano cada uno.
 3. **Ajustar la detección en la PC** con esas grabaciones (`python -m fishcounter video.avi`, perfil
-   `juguete`): umbral, área mínima, estáticos, separación.
-4. **Comandos que faltan para calibrar**: uno que aprenda el modelo de movimiento de las grabaciones
-   (con opción de saltar cuadros, porque los juguetes son lentos) y escriba un perfil nuevo, y otro que
-   compare los conteos con los conteos a mano y calcule el error.
-5. **Validar** con videos sólo de prueba y luego en vivo; después, **dataset de truchas** reales.
-6. Pendientes en vivo: medir el retraso total; fondo actualizado en el tiempo; liberar trayectorias
+   `juguete`, que ya gira solo): umbral, área mínima, estáticos, separación. Hoy los juguetes (finos y
+   curvos) se parten en dos en la separación, y la ROI deja entrar una franja oscura arriba.
+4. **Calibrar y validar** con `python -m fishcounter.calibrar` y `python -m fishcounter.validar` (01/12).
+   **Calibración automática («opción C», `core/autocalibracion.py`, método por defecto)**: no necesita
+   peces aislados; vota el desplazamiento típico entre cuadros, empareja con esa predicción y ajusta con
+   `ajustar`. Probada en FCDataZJU (perfiles en una copia temporal; los de `perfiles/` no cambiaron):
+   | Perfil | Calibrado con | Error total | Error medio por video |
+   |---|---|---|---|
+   | `lubina` (a mano) | videos de ajuste etiquetados | −1,27 % | 1,12 % |
+   | lubina automático | **1 video** (m21, 22 s) | −1,21 % | 1,09 % |
+   | lubina automático | 4 videos (m1, m7, m15, m21) | −1,33 % | 1,18 % |
+   | `carassius` (a mano) | — | +0,41 % | 0,66 % |
+   | carassius automático | 3 videos (c1, c12, c19) | +0,40 % | 0,61 % |
+   Sin los videos de calibración, igual (lubina auto1 −1,26 % / 1,14 % en 22 videos). Los saltos
+   medidos coinciden con los manuales en 1-2 %. Juguetes: 247 pares (el método de aislados daba 17);
+   la parábola del salto se volvía negativa fuera de la zona recorrida → se cambia por un salto
+   constante (`_salto_seguro`). Validación de juguetes: `juguete` 91 de 24 reales; automático 62 de 24.
+   Lo que queda es segmentación/separación (juguetes partidos en dos) y juguetes quietos (18-37-15).
+   No se añadió «saltar cuadros»: el modelo aprendido valdría para saltos de N cuadros, pero el conteo
+   procesa todos.
+5. **La Pi se entregará a una empresa que la dará a un cliente** (el usuario no podrá probar con
+   truchas): el cliente debe poder calibrar solo. Plan acordado, después de 4:
+   - modos «Contar» (operador) y «Configurar» (técnico, con PIN) y un semáforo de estado;
+   - asistente en la Pi, una pantalla por paso: luz y cámara (exposición corta fijada sola), enfoque,
+     zona del canal (ROI automática), dirección (medir hacia dónde van y fijar el giro), fondo,
+     «aprender los peces» (1-2 minutos de peces pasando normalmente → `calibrar` automático), ajuste fino (un lote contado a mano
+     → probar combinaciones de umbral/área/cimas en la grabación y quedarse con la más cercana), guardar;
+   - lenguaje sin términos técnicos, teclado táctil, ayuda «?» por pantalla;
+   - perfiles por pez, restaurar de fábrica, exportar/importar por USB, «paquete de soporte» a USB;
+   - antes de entregar: refrigeración, arranque automático, precalibrar con juguetes, probar el asistente
+     con alguien ajeno, guía de una página.
+6. **Dataset de truchas** reales (lo hará el cliente con el asistente).
+7. Pendientes en vivo: medir el retraso total; fondo actualizado en el tiempo; liberar trayectorias
    viejas (la memoria crece: usar «Nueva sesión»); entender los cuadros perdidos sin explicación; el
    `.json` de las grabaciones guarda el giro del ajuste y no el aplicado.
-7. **Al publicar**: versión 2.0.0 (cambió el formato de perfiles), CHANGELOG y etiqueta.
-8. **Artículo**: siguientes secciones (Metodología, Resultados) cuando haya resultados con truchas.
-9. **Interfaz v2** de la PC: lista de eventos, gráfico, diagnóstico, exportar y asistente de
-   recalibración.
+8. **Al publicar**: versión 2.0.0 (cambió el formato de perfiles), CHANGELOG y etiqueta.
+9. **Artículo**: siguientes secciones (Metodología, Resultados) cuando haya resultados con truchas.
+10. **Interfaz v2** de la PC: lista de eventos, gráfico, diagnóstico, exportar.
