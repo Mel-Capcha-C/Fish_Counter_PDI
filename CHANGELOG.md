@@ -44,9 +44,18 @@ Versionado semántico (`MAYOR.MENOR.PARCHE`). La versión vive en `fishcounter/_
   parábola del salto se vuelve absurda fuera de esa zona (negativa: el tracking fallaba), se usa un salto
   constante. En FCDataZJU cuenta igual que la calibración a mano: lubina −1,21 % calibrada con un solo
   video de 22 s (a mano, −1,27 %); carassius +0,40 % (a mano, +0,41 %).
+- En la Pi, «Aprender los peces (calibrar)» (tecla `p`, `vivo/aprender.py`): calibración automática en
+  vivo con las detecciones que el conteo ya hace (sin costo extra), cálculo en otro hilo, resultado en
+  palabras (dirección, avance, tamaño, vistas por pez; antes y ahora) y «Guardar y usar» como perfil
+  nuevo. Los cuadros perdidos cortan la secuencia.
 - `python -m fishcounter.validar`: compara el conteo de uno o varios perfiles con conteos a mano de una
   tabla CSV o Excel (sin librerías extra) y da el error por video y total.
 - `perfil.guardar_como` acepta estado y nota; `perfil.canal_de`.
+### Corregido
+- Píxeles que parpadeaban en la pantalla de la Pi: las cajas de detección y la ROI pegadas al borde de
+  la imagen, y la línea de la barra superior, se salían 1-3 px de su zona; como cada zona se redibuja a
+  su ritmo, esos píxeles alternaban entre dos colores. Cada zona se dibuja ahora sin tocar nada fuera de
+  ella, y los avisos largos se recortan con «…».
 ### Formato de perfiles
 - Esquema 2: los canales tienen `roi_der` y `roi_inf`. Un canal del esquema 1 se lee con ambos en 0.
   Por la regla de versiones, cambiar el formato de los perfiles es versión MAYOR al publicar.

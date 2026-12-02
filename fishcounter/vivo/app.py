@@ -27,6 +27,7 @@ from .. import __version__
 from ..core import perfil as pf, roi as deteccion_roi
 from ..core.motor import Conteo
 from . import ajustes as aj, sistema
+from .aprender import MINIMO_S, Aprendizaje
 from .fuentes import CamaraPi, Captura, Fuente
 from .grabadora import Grabadora
 from .pantalla import NARANJA, ROJO, VERDE, Estado, Pantalla, tamano
@@ -58,6 +59,7 @@ class App:
         self.roi_paso = 10
         self.roi_auto_borrador = cfg.roi_auto
         self.roi_detectada: dict | None = None         # última detección automática (con el último fondo)
+        self.aprendizaje: Aprendizaje | None = None    # «Aprender los peces» en curso
         self.fin_avisado = False
         self.sin_imagen = False               # la cámara dejó de enviar cuadros (ya se avisó)
         self.giro, self.aviso_giro = 0, ""    # giro aplicado a la cámara y su aviso, si no es el pedido
@@ -131,6 +133,8 @@ class App:
                         self.ms = dt if self.ms is None else .9 * self.ms + .1 * dt
                         self.r = r
                         self.sesion.registrar(self.n_cuadros, self.contador.conteo)
+                        if self.aprendizaje is not None:
+                            self.aprendizaje.agregar(r.dets, fuente.perdidos)
                     self.cuadro = f
                     self.n_cuadros += 1
                     self._publicar()
@@ -219,8 +223,9 @@ class App:
         if a == "cancelar":
             if pa.dialogo:
                 pa.dialogo = None
-            elif pa.vista in ("camara", "roi"):
+            elif pa.vista in ("camara", "roi", "aprender"):
                 pa.vista = "principal"
+                self.aprendizaje = None
             return
         if pa.dialogo and a in ("salir_si", "apagar_si"):
             pa.dialogo = None
@@ -230,6 +235,8 @@ class App:
             return self._accion_ajustes(a)
         if pa.vista == "roi":
             return self._accion_roi(a)
+        if pa.vista == "aprender":
+            return self._accion_aprender(a)
         if a == "grabar":
             if self.grabadora.activa:
                 self._detener_grabacion()
@@ -259,10 +266,36 @@ class App:
             self.roi_borrador = self._roi_actual()
             self.roi_auto_borrador = self.cfg.roi_auto
             pa.vista = "roi"
+        elif a == "aprender":
+            self.aprendizaje = Aprendizaje(self.p)
+            pa.vista = "aprender"
         elif a == "salir":
             pa.preguntar("¿Cerrar el contador?\nLa sesión se guarda antes de cerrar.", "salir_si", "Sí, salir")
         elif a == "apagar":
             pa.preguntar("¿Apagar la Raspberry Pi?\nLa sesión se guarda antes de apagar.", "apagar_si", "Sí, apagar")
+
+    # ------------------------------------------------------------------ aprender los peces
+    def _accion_aprender(self, a: str):
+        ap = self.aprendizaje
+        if ap is None:
+            return
+        if a == "calcular" and ap.estado == "recolectando" and ap.segundos >= MINIMO_S and ap.cuadros:
+            ap.calcular()                     # en otro hilo: el conteo y la pantalla siguen
+        elif a == "seguir":
+            ap.seguir()
+        elif a == "guardar" and ap.estado == "listo":
+            try:
+                q = ap.guardar()
+            except Exception as e:
+                self._avisar(f"No se pudo guardar el perfil: {e}", ROJO, 10)
+                return
+            self.aprendizaje = None
+            self.pantalla.vista = "principal"
+            self.cfg.perfil, self.perfil_borrador = q.id, q.id
+            aj.guardar(self.cfg, self.a.config)
+            self.p = q
+            self._nueva_sesion()              # el fondo se vuelve a estimar: el canal debe estar vacío
+            self._avisar(f"Perfil «{q.nombre}» guardado y en uso: nueva sesión")
 
     # ------------------------------------------------------------------ ROI
     CLAVES_ROI = {"rx0": "roi_x0", "ry0": "roi_y0", "rde": "roi_der", "rin": "roi_inf"}
@@ -443,7 +476,15 @@ class App:
             teclado=any(s.teclado for s in self.salidas),
             roi_borrador=self.roi_borrador, roi_paso=self.roi_paso, roi_auto=self.roi_auto_borrador,
             roi_detectada=self.roi_detectada,
-            hay_fondo=bool(self.contador is not None and self.contador.fondo_completo is not None))
+            hay_fondo=bool(self.contador is not None and self.contador.fondo_completo is not None),
+            aprender=self._estado_aprender())
+
+    def _estado_aprender(self) -> dict | None:
+        ap = self.aprendizaje
+        if ap is None:
+            return None
+        return dict(estado=ap.estado, segundos=ap.segundos, cuadros=ap.cuadros, detecciones=ap.detecciones,
+                    filas=list(ap.filas), avisos=list(ap.avisos), error=ap.error)
 
     # ------------------------------------------------------------------ bucle
     def ejecutar(self) -> int:

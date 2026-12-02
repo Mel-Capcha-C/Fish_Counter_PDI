@@ -117,6 +117,63 @@ class PantallaBotones(unittest.TestCase):
         self.assertEqual(pa.tecla("g"), "")
 
 
+class PantallaAprender(unittest.TestCase):
+    def test_todos_los_estados(self):
+        p = pf.cargar("juguete")
+        f = np.full((p.alto, p.ancho, 3), 200, np.uint8)
+        casos = {
+            "recolectando": (dict(segundos=4.0), ["calcular", "cancelar"], "tenue"),
+            "calculando": (dict(segundos=40.0), ["calcular", "cancelar"], "tenue"),
+            "listo": (dict(filas=[("Dirección", "hacia la derecha  ✓"), ("Avance por cuadro", "102 px")],
+                           avisos=["El salto variaba " * 10]), ["guardar", "cancelar"], "principal"),
+            "error": (dict(error="Todavía hay pocos peces reconocibles " * 6), ["seguir", "cancelar"], "principal"),
+        }
+        for tam in ((1920, 1080), (1280, 720)):
+            pa = Pantalla(*tam)
+            pa.vista = "aprender"
+            for estado, (extra, acciones, estilo) in casos.items():
+                ap = dict(estado=estado, segundos=0.0, cuadros=300, detecciones=900, filas=[], avisos=[], error="")
+                ap.update(extra)
+                pa.dibujar(Estado(cuadro=f, perfil=p, fuente="video", aprender=ap))
+                self.assertEqual([b.accion for b in pa.botones], acciones, estado)
+                self.assertEqual(pa.botones[0].estilo, estilo, estado)
+                b = pa.botones[0]
+                self.assertTrue(0 <= b.x and b.x + b.w <= tam[0] and b.y + b.h <= tam[1])
+        pa.vista = "principal"
+        pa.dibujar(Estado(cuadro=f, perfil=p, fuente="video"))
+        self.assertIn("aprender", [b.accion for b in pa.botones])
+        self.assertTrue(all(b.y + b.h <= 720 for b in pa.botones))
+        self.assertEqual(pa.tecla("p"), "aprender")
+
+
+class ZonasSinFugas(unittest.TestCase):
+    """Cada zona se redibuja a su ritmo: lo que una pinta fuera de sí quedaba parpadeando en la vecina."""
+
+    def test_el_video_no_pinta_fuera_de_su_zona(self):
+        from datetime import datetime
+        from unittest import mock
+        import fishcounter.vivo.pantalla as mp
+        fijo = datetime(2026, 12, 1, 10, 0, 0)
+        reloj = mock.Mock(now=mock.Mock(return_value=fijo))
+        for perfil, tam, vista in (("lubina", (1920, 1080), "principal"), ("lubina", (1280, 720), "roi"),
+                                   ("juguete", (1920, 1080), "principal"), ("juguete", (1280, 720), "roi")):
+            p = pf.cargar(perfil)
+            pa = Pantalla(*tam)
+            pa.vista = vista
+            f = np.full((p.alto, p.ancho, 3), 200, np.uint8)
+            roi = {k: getattr(p, k) for k in pf.ROI}
+            imgs = []
+            for dets in (np.zeros((0, 6)), np.array([[0, 0, 1280, 720, 1, 1], [1100, 600, 1280, 720, 1, 1]], float)):
+                e = Estado(cuadro=f, dets=dets, perfil=p, fuente="video", fps=30, fps_nominal=30, roi_borrador=roi,
+                           roi_paso=10, avisos=[("aviso muy largo " * 20, mp.NARANJA)])
+                with mock.patch.object(mp.time, "monotonic", return_value=100.0), mock.patch.object(mp, "datetime", reloj):
+                    imgs.append(pa.dibujar(e).copy())
+            fuera = np.ones(imgs[0].shape[:2], bool)
+            fuera[pa.barra:pa.barra + pa.vh, :pa.vw] = False
+            cambio = np.any(imgs[0] != imgs[1], 2) & fuera
+            self.assertFalse(cambio.any(), f"{perfil} {tam} {vista}: {int(cambio.sum())} píxeles fuera del video")
+
+
 class Giro(unittest.TestCase):
     def test_un_pez_que_sube_avanza_a_la_derecha(self):
         from fishcounter.vivo.fuentes import girar

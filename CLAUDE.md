@@ -71,7 +71,7 @@ Publicar una versión: pruebas en verde, `__version__` en `fishcounter/__init__.
 - Dataset FCDataZJU (no está en git) en `21601548/FCDataZJU/` con `MicropterusSalmoides/` (lubina, 26
   videos) y `CarassiusAuratus/` (carpín, 26 videos). Sin él, las pruebas de regresión se omiten.
 - Pruebas: `fcounter\Scripts\python -m unittest tests.test_nucleo tests.test_optimizacion tests.test_interfaz tests.test_vivo tests.test_calibracion`
-  (60 pruebas; `test_pipeline.py` es del prototipo viejo). En consola sin pantalla usar
+  (65 pruebas; `test_pipeline.py` es del prototipo viejo). En consola sin pantalla usar
   `QT_QPA_PLATFORM=offscreen`. El aviso "moov atom not found" de una prueba es esperado.
 - Interfaz: `fcounter\Scripts\python -m fishcounter [video]`.
 - Raspberry Pi 5 (8 GB, ventilador): usuario `fish`, Python 3.13.5, OpenCV 4.10 del sistema. Cada PC
@@ -172,7 +172,8 @@ La prueba en vivo con la cámara ya se hizo en parte (IMX477, giro de 90°, ROI,
    - modos «Contar» (operador) y «Configurar» (técnico, con PIN) y un semáforo de estado;
    - asistente en la Pi, una pantalla por paso: luz y cámara (exposición corta fijada sola), enfoque,
      zona del canal (ROI automática), dirección (medir hacia dónde van y fijar el giro), fondo,
-     «aprender los peces» (1-2 minutos de peces pasando normalmente → `calibrar` automático), ajuste fino (un lote contado a mano
+     «aprender los peces» (1-2 minutos de peces pasando normalmente → calibración automática; HECHO en
+     la Pi el 01/12: botón «Aprender los peces», `vivo/aprender.py`), ajuste fino (un lote contado a mano
      → probar combinaciones de umbral/área/cimas en la grabación y quedarse con la más cercana), guardar;
    - lenguaje sin términos técnicos, teclado táctil, ayuda «?» por pantalla;
    - perfiles por pez, restaurar de fábrica, exportar/importar por USB, «paquete de soporte» a USB;

@@ -109,9 +109,15 @@ Para cerrarlo: botón «SALIR», o `q` y luego `s`. Al cerrar, la pantalla de la
 
 - **Al arrancar el canal debe estar vacío**: el fondo se estima con los primeros 3 s.
 - **Botones** (ratón, pantalla táctil o la página web) y **teclas**: `g` grabar, `n` nueva sesión,
-  `f` fondo, `c` cámara, `r` zona analizada (ROI), `q` salir.
+  `f` fondo, `c` cámara, `r` zona analizada (ROI), `p` aprender los peces, `q` salir.
 - **Zona analizada (ROI)**: cuatro márgenes, con − y + o tocando la imagen (se mueve el borde más
   cercano). También se detecta sola con el fondo del canal vacío. Se guarda en el canal del perfil.
+- **Aprender los peces (calibrar)**: se dejan pasar peces como siempre (solos o en grupo) 1-2
+  minutos mientras el conteo sigue; «Calcular» mide la dirección, el avance por cuadro, el tamaño y
+  las vistas por pez (calibración automática, como `python -m fishcounter.calibrar`) y los muestra
+  junto a los valores de antes. «Guardar y usar» crea un perfil nuevo (`<pez>_auto`, estado
+  «parcial») y empieza una sesión con él; el perfil de antes no cambia. Si faltan datos lo dice y
+  se puede seguir aprendiendo.
 - **Ajustes de cámara y perfil**: exposición, ganancia, balance de blancos, cuadros/s, volteo, giro de
   90° y pez.
   «Fijar los valores actuales» congela lo que eligió el modo automático: **hay que fijarlos antes de

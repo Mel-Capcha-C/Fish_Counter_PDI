@@ -197,6 +197,64 @@ class Calibrar(unittest.TestCase):
         self.assertEqual(codigo, 3)
 
 
+class AprenderEnVivo(unittest.TestCase):
+    """«Aprender los peces» de la Pi: recibe las cajas cuadro a cuadro, como el hilo del conteo."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.TemporaryDirectory()
+        cls.d = Path(cls.dir.name)
+        cls.perfiles = cls.d / "perfiles"
+        shutil.copytree(pf.CARPETA, cls.perfiles)
+        video_grupos(cls.d / "grupos.avi")
+        cls.cajas, _ = calibrar.detecciones(cls.d / "grupos.avi", pf.cargar("lubina"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dir.cleanup()
+
+    def test_aprende_guarda_y_no_toca_el_original(self):
+        from fishcounter.vivo.aprender import Aprendizaje
+        p = pf.cargar("lubina", self.perfiles)
+        ap = Aprendizaje(p)
+        for k in sorted(self.cajas):
+            ap.agregar(np.c_[self.cajas[k], np.ones((len(self.cajas[k]), 2))], perdidos=0)
+        ap.calcular()
+        ap.esperar()
+        self.assertEqual(ap.estado, "listo", ap.error)
+        self.assertEqual(ap.filas[0][0], "Dirección")
+        q = ap.guardar(self.perfiles)
+        self.assertEqual((q.id, q.estado), ("lubina_auto", "parcial"))
+        for x in (150, 350, 500):
+            self.assertAlmostEqual(q.salto(x, 360), p.salto(x, 360), delta=.08 * p.salto(x, 360))
+        self.assertEqual(pf.cargar("lubina", self.perfiles).valores, p.valores)       # el original no cambia
+        self.assertEqual(Aprendizaje(q).p.id, "lubina_auto")
+        ap2 = Aprendizaje(q)                                    # desde un perfil automático: otro número
+        ap2.estado, ap2.valores, ap2.resumen = "listo", dict(ap.valores), "x"
+        self.assertEqual(ap2.guardar(self.perfiles).id, "lubina_auto2")
+
+    def test_cuadros_perdidos_cortan_la_secuencia(self):
+        from fishcounter.vivo.aprender import Aprendizaje
+        ap = Aprendizaje(pf.cargar("lubina", self.perfiles))
+        caja = np.array([[10.0, 10, 50, 30, 1, 1]])
+        for perdidos in (0, 0, 2, 2):                           # entre el 2.º y el 3.º se perdieron 2
+            ap.agregar(caja, perdidos)
+        self.assertEqual(sorted(ap.cajas), [0, 1, 4, 5])
+
+    def test_pocos_datos_da_error_y_se_puede_seguir(self):
+        from fishcounter.vivo.aprender import Aprendizaje
+        ap = Aprendizaje(pf.cargar("lubina", self.perfiles))
+        for k in sorted(self.cajas)[:20]:
+            ap.agregar(np.c_[self.cajas[k], np.ones((len(self.cajas[k]), 2))], 0)
+        ap.calcular()
+        ap.esperar()
+        self.assertEqual(ap.estado, "error")
+        self.assertIn("Siga dejando pasar peces", ap.error)
+        ap.seguir()
+        self.assertEqual(ap.estado, "recolectando")
+        self.assertRaises(RuntimeError, ap.guardar, self.perfiles)
+
+
 class Validar(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
