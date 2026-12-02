@@ -107,29 +107,63 @@ Para cerrarlo: botón «SALIR», o `q` y luego `s`. Al cerrar, la pantalla de la
 
 ### Qué hace
 
-- **Al arrancar el canal debe estar vacío**: el fondo se estima con los primeros 3 s.
-- **Botones** (ratón, pantalla táctil o la página web) y **teclas**: `g` grabar, `n` nueva sesión,
-  `f` fondo, `c` cámara, `r` zona analizada (ROI), `p` aprender los peces, `q` salir.
+Pantallas, de lo que usa el cliente a lo que usa el técnico:
+
+| Pantalla | Qué muestra | Botones (tecla) |
+|---|---|---|
+| **Inicio** | Sin video: «Listo para contar» / «Falta calibrar» / «Sin imagen», perfil, fecha de la última calibración y último conteo | **Comenzar conteo** (`i`), **Calibrar** (`k`), Configuración avanzada (`v`), Apagar |
+| **Revisando el canal** | 2,5 s antes de contar, con el fondo guardado | Cancelar |
+| **Antes de contar** | Sólo si hay un **objeto quieto** (marcado en rojo) o la **luz cambió** más de un 15 % | Ya lo arreglé: revisar otra vez (`e`), Contar igual, Calibrar, Cancelar |
+| **Contando** | Video, conteo y estado | Grabar video (`g`), **Resetear conteo** (`n`, pide confirmar), Detener conteo (`t`) |
+| **Calibrar** | Tutorial de 4 pasos | Continuar (Enter), Cancelar (Esc) |
+| **Configuración avanzada** | Para el técnico | Ajustes de cámara y perfil (`c`), Zona analizada (`r`), Volver a estimar el fondo (`f`), Salir del programa (`q`) |
+
+- **Comenzar conteo**: si el equipo **nunca se calibró** (o se calibró con otro perfil), primero
+  sugiere «Calibrar ahora» o «Contar igual». Con el fondo guardado no hace falta vaciar el canal: se
+  revisa 2,5 s si hay algo **quieto** en todos los cuadros (un pez que pasa no cuenta) o si cambió la
+  luz. «Contar igual» con la luz cambiada estima un fondo nuevo en ese momento (canal vacío). Sin fondo
+  guardado, también se estima al comenzar.
+- **Calibrar** (tutorial): 1) **Luz y cámara**: luz encendida, agua corriendo y nada que tape la
+  cámara; una revisión automática del brillo dice «Imagen correcta», «Muy oscura» (no deja continuar:
+  sin luz el fondo no sirve; con la cámara en automático también cuenta la exposición al límite) o
+  «Demasiado clara en partes» (reflejos; deja continuar). Al continuar se fija la exposición
+  automática actual. El **enfoque no está en el tutorial**: la cámara mira hacia abajo y el cliente no
+  alcanza el lente; lo hace el técnico al instalar (ver «Calibración antes de una prueba real»). 2) **Fondo**: canal vacío, unos segundos sin tocar nada; se
+  guarda en `~/fishcounter_datos/calibracion/fondo.npy` y se usa en cada conteo. 3) **Zona
+  analizada**: se propone la detectada con el fondo («Es correcta» o «Ajustar a mano»). 4) **Aprender
+  los peces**: primero se explica con calma qué hacer, y el tiempo empieza al pulsar **«Comenzar a
+  aprender»**; luego 1-2 minutos de peces pasando como siempre (solos o en grupo); «Calcular» mide la
+  dirección, el avance por cuadro, el tamaño y las vistas por pez (calibración automática, como
+  `python -m fishcounter.calibrar`) y los muestra junto a los de antes. «Guardar y usar» crea un perfil
+  nuevo (`<pez>_auto`, estado «parcial»; el de antes no cambia) y anota la calibración en
+  `vivo.json`. Si faltan datos lo dice y se puede seguir aprendiendo.
 - **Zona analizada (ROI)**: cuatro márgenes, con − y + o tocando la imagen (se mueve el borde más
-  cercano). También se detecta sola con el fondo del canal vacío. Se guarda en el canal del perfil.
-- **Aprender los peces (calibrar)**: se dejan pasar peces como siempre (solos o en grupo) 1-2
-  minutos mientras el conteo sigue; «Calcular» mide la dirección, el avance por cuadro, el tamaño y
-  las vistas por pez (calibración automática, como `python -m fishcounter.calibrar`) y los muestra
-  junto a los valores de antes. «Guardar y usar» crea un perfil nuevo (`<pez>_auto`, estado
-  «parcial») y empieza una sesión con él; el perfil de antes no cambia. Si faltan datos lo dice y
-  se puede seguir aprendiendo.
-- **Ajustes de cámara y perfil**: exposición, ganancia, balance de blancos, cuadros/s, volteo, giro de
-  90° y pez.
-  «Fijar los valores actuales» congela lo que eligió el modo automático: **hay que fijarlos antes de
-  contar**, porque si la exposición cambia, el fondo deja de valer. Una barra de nitidez ayuda a
-  enfocar. Se guardan en `~/.config/fishcounter/vivo.json`.
+  cercano). Se guarda en el canal del perfil. El botón **«Detección automática»** busca los bordes del
+  canal (paredes, rieles, líneas oscuras) en el fondo y pone ahí los márgenes; no se guarda hasta
+  «Aplicar» (en el tutorial, sirve para volver a la zona propuesta). La opción **«Actualizar sola»**
+  (sólo en la configuración avanzada, «no» de fábrica) la detecta y aplica **sin preguntar** cada vez
+  que se estima un fondo fuera del tutorial (p. ej. «Contar igual» con otra luz); en «no», la zona sólo
+  cambia al confirmarla en «Calibrar» o a mano. Ajustarla a mano la pone en «no».
+- **Durante la calibración** no se muestran las tarjetas técnicas (cámara, proceso, datos) ni el aviso
+  «sin calibrar»: la imagen usa ese alto y debajo sólo aparecen los avisos graves (sin imagen, cuadros
+  perdidos, disco lleno). La barra dice «calibrando…».
+- **Ajustes de cámara y perfil**: exposición, ganancia, balance de blancos, cuadros/s, **sentido de los
+  peces** y pez. «Fijar los valores actuales» congela lo que eligió el modo automático. Se guardan en
+  `~/.config/fishcounter/vivo.json`. Si después de calibrar cambia la luz (exposición, ganancia,
+  balance), los cuadros/s o el sentido, el equipo vuelve a «sin calibrar»: el fondo guardado y el
+  movimiento aprendido ya no valen.
+- **La geometría es del equipo, no del pez**: con la cámara, cualquier perfil de pez se carga sobre el
+  canal de la instalación (`pi5`, 720x1280): el tamaño, la zona analizada y el giro de 90° no cambian al
+  elegir otra especie. (Antes, `trucha`, `lubina` y `carassius` traían el canal del dataset, 1280x720:
+  la imagen no se giraba y la zona no se podía cambiar.)
+- `--comenzar` cuenta desde el arranque, sin inicio ni revisión (lo hace también `--salir-al-terminar`).
 - **Datos** en `~/fishcounter_datos/sesiones/AAAA-MM-DD_HH-MM-SS/`: `conteo.csv` (una fila por cada
   cambio del conteo), `sesion.json` (resumen y conteo final) y las grabaciones.
 - **Grabar video**: la imagen de la cámara sin dibujos, en MJPEG (calidad 95, ~4-5 GB por hora a
   1280x720 y 30 fps), con un `.json` de los ajustes de cámara. Es para construir el dataset de truchas.
 - **Arranque al encender**: una vez, `sudo bash ~/Fish_Counter_opt/tools/instalar_pi.sh` y
-  `sudo reboot`. Inicia sesión sola en la consola y abre el contador; «Salir» deja la consola y
-  «Apagar» apaga la Pi. Desde la PC:
+  `sudo reboot`. Inicia sesión sola en la consola y abre el contador; «Salir del programa» deja la
+  consola y «Apagar» apaga la Pi. Desde la PC:
 
   ```powershell
   ssh -t fish@<ip-de-la-pi> "sudo bash ~/Fish_Counter_opt/tools/instalar_pi.sh && sudo reboot"
@@ -148,6 +182,8 @@ Para cerrarlo: botón «SALIR», o `q` y luego `s`. Al cerrar, la pantalla de la
 ## Calibración antes de una prueba real
 
 Hay tres niveles. Los dos primeros se hacen con la interfaz de la Pi; el tercero necesita grabaciones.
+Para el cliente, el botón «Calibrar» del inicio reúne lo esencial (luz, exposición, fondo, zona y
+aprender los peces); lo de abajo es la versión detallada para el técnico.
 
 ### Nivel 1: cámara y canal
 
@@ -157,10 +193,19 @@ Hay tres niveles. Los dos primeros se hacen con la interfaz de la Pi; el tercero
    (ROI)** (tecla `r`) para que paredes, rieles y líneas oscuras queden fuera.
 3. **Dirección de los peces**: el modelo de movimiento espera que crucen **de izquierda a derecha**.
    En la instalación real los peces **suben** en la cámara: por eso el canal `pi5` es vertical
-   (720x1280) y la imagen se **gira 90°** antes de contar (automático con un perfil vertical). Si
-   avanzan al revés, usar «Voltear imagen».
-4. **Enfoque**: en «AJUSTES DE CAMARA Y PERFIL», girar el anillo del lente hasta llenar la barra de
-   nitidez (verde), con algo con detalle dentro del agua.
+   (720x1280) y la imagen se **gira 90° a la derecha** antes de contar, siempre (no es un ajuste).
+   **La pantalla muestra la imagen sin girar** (horizontal, como la ve la cámara: los peces suben);
+   el giro es sólo para el conteo. La zona analizada, las cajas y los toques se traducen solos, y los
+   márgenes se llaman como se ven (el «izquierdo» de la pantalla es `roi_y0` del perfil). Las
+   grabaciones se siguen guardando giradas (720x1280).
+   Si en la instalación los peces **bajan**, poner «Sentido de los peces» en «bajan»: la cámara da
+   vuelta la imagen 180° antes del giro. Con un canal horizontal las opciones son «a la derecha» y
+   «a la izquierda».
+4. **Enfoque (al instalar, lo hace el técnico)**: en Configuración avanzada → «Ajustes de cámara y
+   perfil», poner en el agua algo con detalle (una hoja impresa con texto, una red) y girar el anillo
+   del lente hasta el máximo de la barra de nitidez (verde). Con el canal vacío la barra no sirve: se
+   compara con lo más nítido visto y sale llena aunque esté borroso. Después **fijar el anillo** (su
+   tornillo o cinta): la distancia al canal no cambia, así que no hay que volver a enfocar.
 
 ### Nivel 2: imagen
 
@@ -172,8 +217,8 @@ Hay tres niveles. Los dos primeros se hacen con la interfaz de la Pi; el tercero
    automáticos debe desaparecer.
 8. **Cuadros por segundo**: en FCDataZJU cada pez aparecía en unos 3 cuadros al cruzar. Si los peces
    son más rápidos, subir a 40-60 cuadros/s.
-9. **Fondo**: arrancar, o pulsar «VOLVER A ESTIMAR EL FONDO», sólo con el canal **vacío y con el
-   agua corriendo**.
+9. **Fondo**: el paso 2 de «Calibrar», o «Volver a estimar el fondo» en la configuración avanzada,
+   sólo con el canal **vacío y con el agua corriendo**.
 
 ### Nivel 3: grabaciones, perfil y validación
 

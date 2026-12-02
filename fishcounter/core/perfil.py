@@ -171,6 +171,7 @@ class Perfil:
     estado: str
     valores: dict = field(repr=False)
     nota: str = ""
+    canal: str = ""                     # canal (geometría y ROI) con el que se cargó
 
     def __getattr__(self, clave):
         if clave.startswith("__") or clave == "valores":
@@ -258,16 +259,24 @@ def disponibles(carpeta: Path = CARPETA) -> list[tuple[str, str]]:
     return [(d["id"], d["nombre"]) for d in L]
 
 
-def cargar(id_: str, carpeta: Path = CARPETA) -> Perfil:
+def cargar(id_: str, carpeta: Path = CARPETA, canal: str | None = None) -> Perfil:
+    """El pez ``id_`` sobre su canal, o sobre ``canal`` si se da.
+
+    En la Raspberry Pi la geometría (tamaño, ROI, orientación) es de la INSTALACIÓN y no de la especie:
+    el conteo en vivo con la cámara carga cualquier pez sobre el canal del equipo (``pi5``).
+    """
     ruta = carpeta / f"pez_{id_}.json"
     if not ruta.exists():
         raise PerfilInvalido(f"No existe el perfil «{id_}»")
     pez = _leer(ruta)
-    canal = _leer(carpeta / f"canal_{pez['canal']}.json")
-    v = {**canal["valores"], **pez["valores"]}
+    canal = canal or pez["canal"]
+    ruta_canal = carpeta / f"canal_{canal}.json"
+    if not ruta_canal.exists():
+        raise PerfilInvalido(f"No existe el canal «{canal}»")
+    v = {**_leer(ruta_canal)["valores"], **pez["valores"]}
     v = {p.clave: p.tipo(v[p.clave]) for p in PARAMETROS if p.clave in v}
     validar(v)
-    return Perfil(pez["id"], pez["nombre"], pez["estado"], v, pez.get("nota", ""))
+    return Perfil(pez["id"], pez["nombre"], pez["estado"], v, pez.get("nota", ""), canal)
 
 
 ROI = ("roi_x0", "roi_y0", "roi_der", "roi_inf")
@@ -280,27 +289,28 @@ def _escribir(ruta: Path, d: dict) -> None:
     tmp.replace(ruta)
 
 
-def guardar_roi(id_: str, roi: dict, carpeta: Path = CARPETA) -> Perfil:
+def guardar_roi(id_: str, roi: dict, carpeta: Path = CARPETA, canal: str | None = None) -> Perfil:
     """Guarda los márgenes de la ROI y devuelve el perfil con ellos.
 
     Van al canal del pez; o al propio pez si él ya define alguno (perfiles creados con «Guardar como»).
-    El canal de FCDataZJU no se cambia (lanza PerfilInvalido).
+    El canal de FCDataZJU no se cambia (lanza PerfilInvalido). ``canal``: como en :func:`cargar`.
     """
     ruta_pez = carpeta / f"pez_{id_}.json"
     if not ruta_pez.exists():
         raise PerfilInvalido(f"No existe el perfil «{id_}»")
     pez = _leer(ruta_pez)
+    canal = canal or pez["canal"]
     roi = {k: int(roi[k]) for k in ROI}
     en_pez = any(k in pez["valores"] for k in ROI)
-    if not en_pez and pez["canal"] in CANALES_FIJOS:
-        raise PerfilInvalido(f"El perfil «{id_}» usa el canal «{pez['canal']}» del dataset: su ROI no se cambia")
-    validar({**cargar(id_, carpeta).valores, **roi})
-    ruta = ruta_pez if en_pez else carpeta / f"canal_{pez['canal']}.json"
+    if not en_pez and canal in CANALES_FIJOS:
+        raise PerfilInvalido(f"El perfil «{id_}» usa el canal «{canal}» del dataset: su ROI no se cambia")
+    validar({**cargar(id_, carpeta, canal).valores, **roi})
+    ruta = ruta_pez if en_pez else carpeta / f"canal_{canal}.json"
     d = pez if en_pez else _leer(ruta)
     d["valores"].update(roi)
     d["version_esquema"] = VERSION_ESQUEMA
     _escribir(ruta, d)
-    return cargar(id_, carpeta)
+    return cargar(id_, carpeta, canal)
 
 
 def canal_de(id_: str, carpeta: Path = CARPETA) -> str:

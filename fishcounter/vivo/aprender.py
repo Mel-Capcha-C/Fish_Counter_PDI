@@ -27,11 +27,15 @@ MINIMO_S = 10                                 # antes de esto «Calcular» no es
 
 
 class Aprendizaje:
-    """Estados: «recolectando» → «calculando» → «listo» (resultado) o «error» (mensaje)."""
+    """Estados: («esperando» →) «recolectando» → «calculando» → «listo» (resultado) o «error» (mensaje).
 
-    def __init__(self, p: pf.Perfil):
+    Con ``empezar=False`` espera a ``comenzar()``: el cliente lee las instrucciones con calma y el tiempo
+    empieza a correr cuando pulsa «Comenzar a aprender» (no mientras lee).
+    """
+
+    def __init__(self, p: pf.Perfil, empezar: bool = True):
         self.p = p
-        self.estado = "recolectando"
+        self.estado = "recolectando" if empezar else "esperando"
         self.t0 = time.monotonic()
         self.cajas: dict[int, np.ndarray] = {}
         self.k = 0
@@ -46,7 +50,13 @@ class Aprendizaje:
 
     @property
     def segundos(self) -> float:
-        return time.monotonic() - self.t0
+        return 0.0 if self.estado == "esperando" else time.monotonic() - self.t0
+
+    def comenzar(self):
+        """El cliente pulsó «Comenzar a aprender»: desde ahora se guardan los cuadros y corre el tiempo."""
+        if self.estado == "esperando":
+            self.t0 = time.monotonic()
+            self.estado = "recolectando"
 
     @property
     def cuadros(self) -> int:
@@ -87,7 +97,7 @@ class Aprendizaje:
             q = p.con(**valores)
         except DireccionIncorrecta as e:
             self.error = (f"Los peces van {sentido(e.dx, e.dy)}; el contador necesita que crucen de "
-                          "izquierda a derecha: cambie «Girar imagen» o «Voltear imagen» en los ajustes.")
+                          "izquierda a derecha: cambie «Sentido de los peces» en la configuración avanzada.")
             self.estado = "error"
             return
         except DatosInsuficientes:
@@ -124,6 +134,6 @@ class Aprendizaje:
         nota = (f"Movimiento y talla aprendidos en vivo el {hoy:%Y-%m-%d %H:%M} desde «{p.id}» "
                 f"({self.cuadros} cuadros, {self.resumen}). Segmentación y separación como «{p.id}». "
                 "Falta validar con un lote contado a mano.")
-        pf.guardar_como(p.con(**self.valores), id_, nombre, pf.canal_de(p.id, carpeta), carpeta,
+        pf.guardar_como(p.con(**self.valores), id_, nombre, p.canal or pf.canal_de(p.id, carpeta), carpeta,
                         estado="parcial", nota=nota)
-        return pf.cargar(id_, carpeta)
+        return pf.cargar(id_, carpeta, p.canal or None)

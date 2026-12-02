@@ -48,14 +48,65 @@ Versionado semántico (`MAYOR.MENOR.PARCHE`). La versión vive en `fishcounter/_
   vivo con las detecciones que el conteo ya hace (sin costo extra), cálculo en otro hilo, resultado en
   palabras (dirección, avance, tamaño, vistas por pez; antes y ahora) y «Guardar y usar» como perfil
   nuevo. Los cuadros perdidos cortan la secuencia.
+- Interfaz de la Pi pensada para el cliente:
+  - **Inicio sin video**: estado del equipo («Listo para contar», «Falta calibrar», «Sin imagen»),
+    perfil, última calibración y último conteo; botones «Comenzar conteo», «Calibrar», «Configuración
+    avanzada» y «Apagar». Ya no se cuenta desde el arranque (`--comenzar` lo hace, para pruebas).
+  - **Contando**: sólo «Grabar video», «Resetear conteo» (antes «Nueva sesión», ahora pide confirmar) y
+    «Detener conteo», que vuelve al inicio con el total.
+  - **Tutorial «Calibrar»** en 4 pasos: imagen (enfoque; la exposición automática se fija sola), fondo
+    del canal vacío, zona analizada (la detectada se propone; «Ajustar a mano») y aprender los peces.
+    Al terminar guarda el fondo (`<datos>/calibracion/fondo.npy`), el perfil aprendido y la fecha
+    (`calibracion` en `vivo.json`).
+  - **Revisión del canal** al comenzar (`vivo/revision.py`, 2,5 s con el fondo guardado): avisa de un
+    objeto quieto (oscuro en todos los cuadros; un pez que pasa no) marcado en rojo, o de un cambio de
+    luz de más del 15 %. «Contar igual» no bloquea; con otra luz estima un fondo nuevo.
+  - La primera vez (equipo sin calibrar para el perfil en uso) «Comenzar conteo» sugiere calibrar.
+  - **Configuración avanzada**: ajustes de cámara y perfil, ROI, volver a estimar el fondo, salir.
+  - El indicador de la barra dice si el equipo está calibrado (antes, el estado técnico del perfil).
+  - ROI: la opción de detectarla sola con cada fondo pasa a llamarse «Actualizar sola», está **en «no»
+    de fábrica** y sólo aparece en la configuración avanzada (no en «Ajustar a mano» del tutorial, que
+    ya detecta la zona y la muestra para confirmarla): la zona nunca cambia sin que alguien la vea. El
+    botón «Detectar ahora con el fondo» pasa a llamarse «Detección automática».
+  - «Aprender los peces» (paso 4): primero una pantalla de instrucciones para quien empieza (qué va a
+    pasar y cómo hacerlo, en 5 pasos) y el botón **«Comenzar a aprender»**; antes no se junta nada ni
+    corre el tiempo (antes empezaba al entrar, mientras se leía). Durante el paso, mensajes según el
+    momento («Aprendiendo…», «Todavía no se ve ningún pez», «¡Terminado!»).
+  - Paso 1 del tutorial: «Luz y cámara» en lugar de «Imagen». Sin enfoque (la cámara mira hacia abajo y
+    el cliente no alcanza el lente; queda en los ajustes de cámara para el técnico, al instalar; la
+    barra de nitidez con el canal vacío salía llena aunque estuviera borroso). En su lugar, revisión
+    automática del brillo (`revision.evaluar_brillo`): «Imagen correcta», «Muy oscura» (no deja
+    continuar; en automático, también con la exposición al límite) o «Demasiado clara en partes».
+  - Durante la calibración: sin las tarjetas técnicas (cámara, proceso, datos), la imagen más alta,
+    sólo los avisos graves (no «sin calibrar» ni «exposición automática») y «calibrando…» en la barra.
 - `python -m fishcounter.validar`: compara el conteo de uno o varios perfiles con conteos a mano de una
   tabla CSV o Excel (sin librerías extra) y da el error por video y total.
 - `perfil.guardar_como` acepta estado y nota; `perfil.canal_de`.
+- Ajustes de cámara: «Voltear imagen» y «Girar imagen» se reemplazan por **«Sentido de los peces»**
+  («suben»/«bajan» con el canal vertical; «a la derecha»/«a la izquierda» con uno horizontal). El giro
+  de 90° lo decide el canal y no es un ajuste; «al revés» da vuelta la imagen 180° en la cámara
+  (`--hflip --vflip`). Un `vivo.json` anterior se traduce solo (girar 270° = «bajan»).
+- La calibración guarda los ajustes de cámara que importan (`AjustesCamara.huella`: exposición,
+  ganancia, balance, cuadros/s y sentido); si cambian después, el equipo vuelve a «sin calibrar».
+- `perfil.cargar(..., canal=)`, `perfil.guardar_roi(..., canal=)` y `Perfil.canal`.
+- La pantalla de la Pi muestra la cámara **sin girar** (horizontal: los peces suben, como en el canal);
+  el conteo sigue usando la imagen girada 90° (los peces de izquierda a derecha). La imagen se achica y
+  después se gira de vuelta; la ROI, las cajas, los objetos quietos y los toques se traducen
+  (`pantalla.margenes_vista`), y los márgenes se nombran como se ven. Con la imagen horizontal, el
+  video llena el ancho de su zona (antes quedaba angosto, con franjas negras).
 ### Corregido
+- En la Pi, la geometría dependía del perfil de pez: `trucha` (el de fábrica), `lubina` y `carassius`
+  traían el canal del dataset (1280x720), así que la imagen no se giraba, «Girar imagen» no hacía nada
+  y la zona analizada no se podía cambiar (ni en el tutorial). Con la cámara, todo pez se carga ahora
+  sobre el canal de la instalación (`pi5`); con un video, sobre el suyo, como antes.
+- El `.json` de las grabaciones y `sesion.json` guardaban el giro pedido y no el aplicado: ahora
+  guardan `canal`, `giro_aplicado` y `sentido`.
 - Píxeles que parpadeaban en la pantalla de la Pi: las cajas de detección y la ROI pegadas al borde de
   la imagen, y la línea de la barra superior, se salían 1-3 px de su zona; como cada zona se redibuja a
   su ritmo, esos píxeles alternaban entre dos colores. Cada zona se dibuja ahora sin tocar nada fuera de
   ella, y los avisos largos se recortan con «…».
+- Dos sesiones empezadas en el mismo segundo (p. ej. resetear dos veces seguidas) usaban la misma
+  carpeta y la segunda borraba el `conteo.csv` de la primera; ahora la segunda lleva `_2`.
 ### Formato de perfiles
 - Esquema 2: los canales tienen `roi_der` y `roi_inf`. Un canal del esquema 1 se lee con ambos en 0.
   Por la regla de versiones, cambiar el formato de los perfiles es versión MAYOR al publicar.

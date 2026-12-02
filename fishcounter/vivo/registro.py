@@ -22,7 +22,9 @@ class Contador:
     cuadros completos recortada es igual a la mediana de los cuadros recortados: cuenta lo mismo.
     """
 
-    def __init__(self, p: pf.Perfil, cuadros_fondo: int, al_estimar=None):
+    def __init__(self, p: pf.Perfil, cuadros_fondo: int, al_estimar=None, fondo: np.ndarray | None = None):
+        """``fondo``: un fondo ya estimado (el de la calibración) del cuadro completo; se cuenta desde el
+        primer cuadro, sin estimarlo otra vez."""
         self.p, self.n_fondo = p, max(cuadros_fondo, 5)
         self.motor: Motor | None = None
         self.muestras: list[np.ndarray] = []
@@ -30,6 +32,9 @@ class Contador:
         self.al_estimar = al_estimar          # (fondo_completo) -> Perfil | None: puede cambiar la ROI
         self.previo = Conteo()                # lo contado antes de reestimar el fondo
         self.cuadros = 0                      # cuadros contados (sin los del fondo)
+        if fondo is not None:
+            self.fondo_completo = np.asarray(fondo, np.float32)
+            self.motor = Motor(p, np.ascontiguousarray(self.fondo_completo[p.recorte]))
 
     @property
     def progreso_fondo(self) -> float:
@@ -94,8 +99,16 @@ class Sesion:
     def __init__(self, raiz: Path, info: dict):
         self.inicio = datetime.now()
         self.t0 = time.monotonic()
-        self.dir = Path(raiz).expanduser() / "sesiones" / self.inicio.strftime("%Y-%m-%d_%H-%M-%S")
-        self.dir.mkdir(parents=True, exist_ok=True)
+        base = Path(raiz).expanduser() / "sesiones" / self.inicio.strftime("%Y-%m-%d_%H-%M-%S")
+        base.parent.mkdir(parents=True, exist_ok=True)
+        # Dos sesiones en el mismo segundo («Resetear conteo» dos veces): carpetas distintas, nunca la misma
+        for n in range(1, 1000):
+            self.dir = base if n == 1 else base.with_name(f"{base.name}_{n}")
+            try:
+                self.dir.mkdir()
+                break
+            except FileExistsError:
+                continue
         self._f = open(self.dir / "conteo.csv", "w", newline="", encoding="utf-8")
         self._csv = csv.writer(self._f)
         self._csv.writerow(self.COLUMNAS)

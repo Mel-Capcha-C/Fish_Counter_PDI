@@ -71,7 +71,7 @@ Publicar una versión: pruebas en verde, `__version__` en `fishcounter/__init__.
 - Dataset FCDataZJU (no está en git) en `21601548/FCDataZJU/` con `MicropterusSalmoides/` (lubina, 26
   videos) y `CarassiusAuratus/` (carpín, 26 videos). Sin él, las pruebas de regresión se omiten.
 - Pruebas: `fcounter\Scripts\python -m unittest tests.test_nucleo tests.test_optimizacion tests.test_interfaz tests.test_vivo tests.test_calibracion`
-  (65 pruebas; `test_pipeline.py` es del prototipo viejo). En consola sin pantalla usar
+  (78 pruebas; `test_pipeline.py` es del prototipo viejo). En consola sin pantalla usar
   `QT_QPA_PLATFORM=offscreen`. El aviso "moov atom not found" de una prueba es esperado.
 - Interfaz: `fcounter\Scripts\python -m fishcounter [video]`.
 - Raspberry Pi 5 (8 GB, ventilador): usuario `fish`, Python 3.13.5, OpenCV 4.10 del sistema. Cada PC
@@ -169,12 +169,23 @@ La prueba en vivo con la cámara ya se hizo en parte (IMX477, giro de 90°, ROI,
    procesa todos.
 5. **La Pi se entregará a una empresa que la dará a un cliente** (el usuario no podrá probar con
    truchas): el cliente debe poder calibrar solo. Plan acordado, después de 4:
-   - modos «Contar» (operador) y «Configurar» (técnico, con PIN) y un semáforo de estado;
-   - asistente en la Pi, una pantalla por paso: luz y cámara (exposición corta fijada sola), enfoque,
-     zona del canal (ROI automática), dirección (medir hacia dónde van y fijar el giro), fondo,
-     «aprender los peces» (1-2 minutos de peces pasando normalmente → calibración automática; HECHO en
-     la Pi el 01/12: botón «Aprender los peces», `vivo/aprender.py`), ajuste fino (un lote contado a mano
-     → probar combinaciones de umbral/área/cimas en la grabación y quedarse con la más cercana), guardar;
+   - HECHO el 01/12 (decidido con el usuario): inicio **sin video** (estado del equipo, «Comenzar
+     conteo», «Calibrar», «Configuración avanzada», «Apagar»); «Contando» sólo con Grabar, «Resetear
+     conteo» (confirma) y Detener; tutorial «Calibrar» de 4 pasos (luz y cámara: brillo revisado, SIN
+     enfoque, que es del técnico al instalar porque el lente no se alcanza; exposición fijada
+     sola → fondo del canal vacío, **guardado** y usado en cada conteo → ROI propuesta, «Ajustar a mano»
+     → aprender los peces); «Comenzar conteo» revisa 2,5 s (`vivo/revision.py`: objeto quieto o luz
+     ±15 %; «Contar igual» no bloquea) y, si el equipo nunca se calibró, sugiere calibrar. «Volver a
+     estimar el fondo» sólo en la configuración avanzada; «Actualizar sola» (ROI con cada fondo) en «no» de
+     fábrica y oculta en el tutorial; en el tutorial, sin tarjetas técnicas ni aviso «sin calibrar» (pedido
+     por el usuario). Falta: PIN para la avanzada;
+   - HECHO el 02/12: con la cámara, el canal es el de la instalación (`ajustes.CANAL` = `pi5`) para
+     cualquier pez (antes `trucha` traía el del dataset y no giraba); «Voltear» y «Girar» se unieron en
+     «Sentido de los peces» (suben/bajan); cambiar luz, fps o sentido deja el equipo «sin calibrar»; la
+     pantalla muestra la cámara sin girar (horizontal, peces que suben) y el conteo usa la girada;
+   - asistente: falta dirección (medir hacia dónde van y fijar el giro solo; hoy «Aprender» sólo avisa)
+     y ajuste fino (un lote contado a mano → probar combinaciones de umbral/área/cimas en la grabación y
+     quedarse con la más cercana);
    - lenguaje sin términos técnicos, teclado táctil, ayuda «?» por pantalla;
    - perfiles por pez, restaurar de fábrica, exportar/importar por USB, «paquete de soporte» a USB;
    - antes de entregar: refrigeración, arranque automático, precalibrar con juguetes, probar el asistente
@@ -182,7 +193,7 @@ La prueba en vivo con la cámara ya se hizo en parte (IMX477, giro de 90°, ROI,
 6. **Dataset de truchas** reales (lo hará el cliente con el asistente).
 7. Pendientes en vivo: medir el retraso total; fondo actualizado en el tiempo; liberar trayectorias
    viejas (la memoria crece: usar «Nueva sesión»); entender los cuadros perdidos sin explicación; el
-   `.json` de las grabaciones guarda el giro del ajuste y no el aplicado.
+   `.json` de las grabaciones ya guarda el giro aplicado (02/12).
 8. **Al publicar**: versión 2.0.0 (cambió el formato de perfiles), CHANGELOG y etiqueta.
 9. **Artículo**: siguientes secciones (Metodología, Resultados) cuando haya resultados con truchas.
 10. **Interfaz v2** de la PC: lista de eventos, gráfico, diagnóstico, exportar.

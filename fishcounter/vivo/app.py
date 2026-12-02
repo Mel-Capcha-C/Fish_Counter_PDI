@@ -8,6 +8,15 @@ Hilos:
   espera al conteo y el conteo no espera al dibujo.
 Las acciones (nueva sesión, fondo, ajustes...) toman el mismo cerrojo que el conteo de un cuadro:
 nunca cambian el contador a medias.
+
+Recorrido del cliente:
+- «inicio»: sin video. «Comenzar conteo» → (si el equipo nunca se calibró, se sugiere «Calibrar») →
+  «revisando» 2-3 s con el fondo guardado (objeto quieto o luz distinta → «aviso_canal») → «contando».
+- «Calibrar»: tutorial de 4 pasos (imagen y exposición, fondo del canal vacío, zona analizada, aprender
+  los peces). Al terminar guarda el fondo, el perfil aprendido y la fecha de la calibración.
+- «Configuración avanzada»: ajustes de cámara y perfil, ROI a mano, volver a estimar el fondo, salir.
+La cámara funciona siempre (la imagen está lista y la exposición estable); sólo se cuenta en «contando»
+y durante la calibración.
 """
 from __future__ import annotations
 
@@ -18,6 +27,7 @@ import sys
 import threading
 import time
 import traceback
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -26,11 +36,11 @@ import numpy as np
 from .. import __version__
 from ..core import perfil as pf, roi as deteccion_roi
 from ..core.motor import Conteo
-from . import ajustes as aj, sistema
+from . import ajustes as aj, revision as rv, sistema
 from .aprender import MINIMO_S, Aprendizaje
 from .fuentes import CamaraPi, Captura, Fuente
 from .grabadora import Grabadora
-from .pantalla import NARANJA, ROJO, VERDE, Estado, Pantalla, tamano
+from .pantalla import NARANJA, ROJO, VERDE, Estado, Pantalla, margenes_vista, tamano
 from .registro import Contador, Sesion
 from .salidas import Ninguna, Ventana, Web, ip_local
 
@@ -41,7 +51,7 @@ SIN_IMAGEN_S = 2.0                           # segundos sin cuadros de la cámar
 class App:
     def __init__(self, a: argparse.Namespace, cfg: aj.Configuracion):
         self.a, self.cfg = a, cfg
-        self.p = pf.cargar(cfg.perfil)
+        self.p = self._cargar_perfil(cfg.perfil)
         self.pantalla = Pantalla(*self._tamano())
         self.salidas = self._salidas()
         self.grabadora = Grabadora()
@@ -60,9 +70,16 @@ class App:
         self.roi_auto_borrador = cfg.roi_auto
         self.roi_detectada: dict | None = None         # última detección automática (con el último fondo)
         self.aprendizaje: Aprendizaje | None = None    # «Aprender los peces» en curso
+        self.revisor: rv.Revisor | None = None          # revisión del canal antes de contar
+        self.revision: rv.Resultado | None = None       # lo que encontró (vista «aviso_canal»)
+        self.paso: int | None = None                    # paso del tutorial «Calibrar»
+        self.solo_fondo = False                         # el tutorial sólo para el fondo (desde avanzada)
+        self.volver = "avanzada"                        # adónde vuelven los ajustes y la ROI
+        self.roi_previa: dict | None = None             # propuesta de ROI del tutorial antes de «Ajustar a mano»
+        self.ultima: tuple | None = None                # (fecha, total) del último conteo terminado
         self.fin_avisado = False
         self.sin_imagen = False               # la cámara dejó de enviar cuadros (ya se avisó)
-        self.giro, self.aviso_giro = 0, ""    # giro aplicado a la cámara y su aviso, si no es el pedido
+        self.giro = 0                         # giro aplicado a cada cuadro de la cámara (lo decide el canal)
         self.n_cuadros = 0                    # cuadros recibidos desde que arrancó (columna «cuadro» del CSV)
         self.codigo: int | None = None
         self.cerrojo = threading.RLock()      # un cuadro contado o una acción, nunca a la vez
@@ -90,9 +107,9 @@ class App:
 
     def _abrir_fuente(self):
         if self.a.fuente == "camara":
-            # El giro sigue a la orientación del perfil: la imagen girada siempre mide lo que el perfil
-            self.giro, self.aviso_giro = aj.giro_efectivo(self.p, self.cfg.camara.giro)
-            self.fuente = CamaraPi(*aj.captura(self.p, self.giro), self.cfg.camara, self.a.cola, self.giro)
+            # El giro sale del canal de la instalación: la imagen girada siempre mide lo que el perfil
+            self.giro = aj.giro(self.p)
+            self.fuente = CamaraPi(*aj.captura(self.p), self.cfg.camara, self.a.cola, self.giro)
         else:
             self.fuente = Captura(self.a.fuente, self.a.cola, self.a.tiempo_real)
         self.fuente.al_llegar = self.grabadora.poner
@@ -119,33 +136,55 @@ class App:
                         self.terminado = True
                     continue
                 with self.cerrojo:
-                    if fuente is not self.fuente or self.contador is None:
+                    if fuente is not self.fuente:
                         continue              # cuadro de una cámara ya reiniciada
-                    if f.shape[:2] != (self.p.alto, self.p.ancho):
-                        self.error = (f"La imagen es {f.shape[1]}x{f.shape[0]} y el perfil se calibro para "
-                                      f"{self.p.ancho}x{self.p.alto}")
-                        self.codigo = ERROR
+                    if not self._cuadro(f):
                         return
-                    t = time.perf_counter()
-                    r = self.contador.procesar(f)
-                    if r is not None:
-                        dt = (time.perf_counter() - t) * 1e3
-                        self.ms = dt if self.ms is None else .9 * self.ms + .1 * dt
-                        self.r = r
-                        self.sesion.registrar(self.n_cuadros, self.contador.conteo)
-                        if self.aprendizaje is not None:
-                            self.aprendizaje.agregar(r.dets, fuente.perdidos)
-                    self.cuadro = f
-                    self.n_cuadros += 1
-                    self._publicar()
         except Exception:
             self.error = traceback.format_exc()
             self.codigo = ERROR
 
+    def _cuadro(self, f: np.ndarray) -> bool:
+        """Un cuadro de la cámara, en orden (con el cerrojo tomado). False si hay que parar."""
+        if f.shape[:2] != (self.p.alto, self.p.ancho):
+            self.error = (f"La imagen es {f.shape[1]}x{f.shape[0]} y el perfil se calibro para "
+                          f"{self.p.ancho}x{self.p.alto}")
+            self.codigo = ERROR
+            return False
+        if self.revisor is not None:
+            self.revisor.agregar(f)
+        if self.contador is not None:         # sin contador (inicio, ajustes): sólo se muestra
+            t = time.perf_counter()
+            r = self.contador.procesar(f)
+            if r is not None:
+                dt = (time.perf_counter() - t) * 1e3
+                self.ms = dt if self.ms is None else .9 * self.ms + .1 * dt
+                self.r = r
+                if self.sesion is not None:   # en la calibración no se registra
+                    self.sesion.registrar(self.n_cuadros, self.contador.conteo)
+                if self.aprendizaje is not None:
+                    self.aprendizaje.agregar(r.dets, self.fuente.perdidos)
+        self.cuadro = f
+        self.n_cuadros += 1
+        self._publicar()
+        return True
+
+    def _cargar_perfil(self, id_: str) -> pf.Perfil:
+        """Con la cámara, el pez va sobre el canal de la instalación (``pi5``), sea cual sea la especie:
+        el tamaño, la zona y el giro son del equipo, no del pez. Con un video, sobre su propio canal."""
+        return pf.cargar(id_, canal=aj.CANAL if self.a.fuente == "camara" else None)
+
+    def _info_camara(self) -> dict | None:
+        """Ajustes de la cámara y la orientación APLICADA (para la sesión y las grabaciones)."""
+        if self.a.fuente != "camara":
+            return None
+        cam = self.cfg.camara
+        return dict(vars(aj.copiar(cam)), canal=self.p.canal, giro_aplicado=self.giro,
+                    sentido=aj.nombre_sentido(self.p, cam.invertido))
+
     def _info_sesion(self) -> dict:
         return dict(version=__version__, perfil=self.p.id, perfil_estado=self.p.estado, fuente=self.a.fuente,
-                    camara=vars(aj.copiar(self.cfg.camara)) if self.a.fuente == "camara" else None,
-                    roi=self._roi_actual())
+                    camara=self._info_camara(), roi=self._roi_actual())
 
     def _roi_actual(self) -> dict:
         return {k: getattr(self.p, k) for k in pf.ROI}
@@ -154,7 +193,8 @@ class App:
         """El perfil ya tiene la ROI nueva (guardada): se usa y queda en la sesión."""
         self.p = q
         r = self._roi_actual()
-        texto = f"izq. {r['roi_x0']} · sup. {r['roi_y0']} · der. {r['roi_der']} · inf. {r['roi_inf']} px"
+        # como se ve en la pantalla (sin girar)
+        texto = " · ".join(f"{n} {r[k]}" for n, k in zip(("izq.", "sup.", "der.", "inf."), margenes_vista(self.giro))) + " px"
         if self.sesion:
             self.sesion.info["roi"] = r
             self.sesion.evento(f"{motivo}: {texto}")
@@ -172,21 +212,28 @@ class App:
         if all(abs(d[k] - v) <= 4 for k, v in self._roi_actual().items()):
             return None                       # casi igual: no se reescribe el perfil por unos píxeles
         try:
-            q = pf.guardar_roi(self.p.id, d)
+            q = pf.guardar_roi(self.p.id, d, canal=self.p.canal or None)
         except pf.PerfilInvalido as e:        # p. ej. el canal de FCDataZJU: no se toca
             print(e, flush=True)
             return None
         self._usar_roi(q, "ROI detectada")
         return q
 
-    def _nueva_sesion(self):
+    def _cuadros_fondo(self) -> int:
+        return round(self.a.fondo_s * self.fuente.fps_nominal)
+
+    def _nueva_sesion(self, fondo: np.ndarray | None = None):
+        """Sesión y contador nuevos. Con ``fondo`` (el guardado) se cuenta desde el primer cuadro; sin él
+        se estima con los primeros segundos (el canal debe estar vacío)."""
         self._cerrar_sesion()
-        self.contador = Contador(self.p, round(self.a.fondo_s * self.fuente.fps_nominal), self._al_estimar)
+        self.contador = Contador(self.p, self._cuadros_fondo(), self._al_estimar, fondo=fondo)
         self.sesion = Sesion(self.cfg.datos, self._info_sesion())
+        self.sesion.evento("fondo de la calibracion" if fondo is not None else "fondo estimado al comenzar")
         self.r = None
 
     def _cerrar_sesion(self) -> Path | None:
         if not (self.sesion and self.contador):
+            self.contador = None
             return None
         if self.grabadora.activa:
             self._detener_grabacion()
@@ -194,8 +241,141 @@ class App:
         d = self.sesion.cerrar(final, cuadros=self.contador.cuadros, perdidos=self.fuente.perdidos if self.fuente else 0)
         print(f"Sesion guardada en {d}: {final.total} peces ({final.confirmados} confirmados + "
               f"{final.recuperados} recuperados)", flush=True)
+        self.ultima = (datetime.now(), final.total)
         self.sesion = self.contador = None
         return d
+
+    # ------------------------------------------------------------------ comenzar y detener
+    def _calibrado(self) -> bool:
+        """El equipo se calibró con el tutorial para el perfil en uso, el fondo sigue guardado y, con la
+        cámara, la luz, los cuadros por segundo y el sentido no cambiaron después."""
+        c = self.cfg.calibracion or {}
+        misma_camara = self.a.fuente != "camara" or c.get("camara") == self.cfg.camara.huella()
+        return c.get("perfil") == self.p.id and misma_camara and rv.ruta_fondo(self.cfg.datos).exists()
+
+    def _comenzar(self, sugerir: bool = True):
+        pa = self.pantalla
+        if sugerir and not self._calibrado():
+            pa.preguntar("Este equipo todavía no está calibrado\nSin calibrar, el conteo podría ser erróneo.\n"
+                         "Se recomienda calibrar antes de contar.", "calibrar", "Calibrar ahora",
+                         "contar_igual", "Contar igual")
+            return
+        fondo = rv.cargar_fondo(self.cfg.datos, self.p)
+        if fondo is None:                     # sin fondo guardado: se estima al empezar (canal vacío)
+            self._empezar(None)
+            return
+        self.revisor, self.revision = rv.Revisor(self.p, fondo), None
+        pa.vista = "revisando"
+
+    def _empezar(self, fondo: np.ndarray | None):
+        self.revisor = self.revision = None
+        self._nueva_sesion(fondo)
+        self.pantalla.vista = "contando"
+        if fondo is None:
+            self._avisar("Estimando el fondo: el canal debe estar vacío unos segundos", NARANJA, 8)
+
+    def _detener(self):
+        d = self._cerrar_sesion()
+        self.pantalla.vista = "inicio"
+        if d and self.ultima:
+            self._avisar(f"Conteo terminado: {self.ultima[1]} peces. Guardado en {d.name}", VERDE, 15)
+
+    def _avanzar(self):
+        """Lo que pasa solo, sin que se pulse nada (desde el bucle principal, con el cerrojo tomado)."""
+        pa = self.pantalla
+        if pa.vista == "revisando" and self.revisor is not None:
+            rev = self.revisor
+            if rev.listo:
+                res = rev.resultado()
+                if res.limpio:
+                    self._empezar(rv.cargar_fondo(self.cfg.datos, self.p))
+                else:
+                    self.revisor, self.revision = None, res
+                    pa.vista = "aviso_canal"
+                    if res.objetos:
+                        print(f"Objeto quieto en el canal: {res.objetos}", flush=True)
+            elif rev.progreso >= 1 and time.monotonic() - rev.t0 > rev.segundos + 5:
+                self.revisor = None           # no llegan cuadros
+                pa.vista = "inicio"
+                self._avisar("No llega imagen de la cámara: no se puede comenzar", ROJO, 10)
+        if pa.vista == "calibrar" and self.paso == 1 and self.contador is not None and self.contador.motor is not None:
+            self._fondo_listo()
+
+    # ------------------------------------------------------------------ tutorial «Calibrar»
+    def _calibrar(self, solo_fondo: bool = False):
+        self._cerrar_sesion()
+        self.revisor = self.revision = None
+        self.solo_fondo = solo_fondo
+        self.paso = 1 if solo_fondo else 0
+        self.nitidez_max = 0.0
+        self.pantalla.vista = "calibrar"
+
+    def _al_estimar_calibracion(self, fondo: np.ndarray):
+        """Fondo de la calibración: se detecta la ROI y se propone en el paso siguiente (no se aplica sola)."""
+        self.roi_detectada = deteccion_roi.detectar(fondo)
+        return None
+
+    def _fondo_listo(self):
+        fondo = self.contador.fondo_completo
+        if self.solo_fondo:
+            rv.guardar_fondo(fondo, self.cfg.datos)
+            self.contador, self.paso = None, None
+            self.pantalla.vista = "avanzada"
+            self._avisar("Fondo nuevo guardado: se usará en cada conteo")
+            return
+        self.roi_borrador = dict(self.roi_detectada) if self.roi_detectada else self._roi_actual()
+        self.paso = 2
+
+    def _fijar_exposicion(self):
+        """Paso 1 → 2: con la cámara en automático, se fijan los valores que está usando (luz actual)."""
+        m = (self.fuente.meta if self.fuente else {}) or {}
+        cam = self.cfg.camara
+        if self.a.fuente != "camara" or not cam.automatica or not m.get("ExposureTime"):
+            return
+        cam = aj.copiar(cam)
+        cam.exposicion_us = int(m["ExposureTime"])
+        cam.ganancia = round(float(m["AnalogueGain"]), 2)
+        g = m.get("ColourGains")
+        cam.balance = [round(g[0], 4), round(g[1], 4)] if g else cam.balance
+        self.cfg.camara = cam
+        aj.guardar(self.cfg, self.a.config)
+        self.fuente.cerrar()
+        self._abrir_fuente()
+        self.cuadro = None
+        self._avisar(f"Exposición fijada: {cam.exposicion_us} µs · ganancia {cam.ganancia:g}")
+
+    def _accion_calibrar(self, a: str):
+        if self.paso == 3:
+            return self._accion_aprender(a)
+        if a == "continuar":
+            if self.paso == 0:
+                f = self.fuente
+                corte = f.en_vivo and not f.fin and f.sin_imagen_s > SIN_IMAGEN_S
+                b = self._brillo(None if corte else self.cuadro)
+                if b["estado"] in ("oscura", "sin_imagen"):   # sin luz el fondo y la exposición no sirven
+                    self._avisar(b["texto"], ROJO, 8)
+                    return
+                self._fijar_exposicion()
+                self.paso = 1
+            elif self.paso == 1 and self.contador is None:
+                self.roi_detectada = None
+                self.contador = Contador(self.p, self._cuadros_fondo(), self._al_estimar_calibracion)
+            elif self.paso == 2:
+                if self.roi_borrador != self._roi_actual():
+                    self.roi_auto_borrador = self.cfg.roi_auto
+                    self._aplicar_roi(volver="calibrar")
+                self.aprendizaje = Aprendizaje(self.p, empezar=False)   # empieza con «Comenzar a aprender»
+                self.paso = 3
+        elif a == "ajustar_roi" and self.paso == 2:
+            self.roi_previa = dict(self.roi_borrador)
+            self.roi_auto_borrador = self.cfg.roi_auto
+            self.volver = "calibrar"
+            self.pantalla.vista = "roi"
+
+    def _cancelar_calibracion(self):
+        self.contador = self.aprendizaje = None
+        self.pantalla.vista = "avanzada" if self.solo_fondo else "inicio"
+        self.paso, self.solo_fondo = None, False
 
     def _avisar(self, texto: str, color=VERDE, segundos=6.0):
         self.mensaje, self.mensaje_hasta = (texto, color), time.monotonic() + segundos
@@ -220,66 +400,105 @@ class App:
 
     def _accion(self, a: str):
         pa = self.pantalla
-        if a == "cancelar":
-            if pa.dialogo:
-                pa.dialogo = None
-            elif pa.vista in ("camara", "roi", "aprender"):
-                pa.vista = "principal"
-                self.aprendizaje = None
-            return
-        if pa.dialogo and a in ("salir_si", "apagar_si"):
+        if pa.dialogo:                        # cualquier respuesta cierra el diálogo
             pa.dialogo = None
-            self.codigo = SALIR if a == "salir_si" else APAGAR
+            if a == "cancelar":
+                return
+            if a in ("salir_si", "apagar_si"):
+                self.codigo = SALIR if a == "salir_si" else APAGAR
+                return
+            if a == "sesion_si":
+                d = self._cerrar_sesion()
+                self._nueva_sesion(rv.cargar_fondo(self.cfg.datos, self.p))
+                self._avisar(f"Conteo a cero. El anterior quedó guardado en {d.name}" if d else "Conteo a cero")
+                return
+            if a == "contar_igual":
+                self._comenzar(sugerir=False)
+                return
+        v = pa.vista
+        if a == "cancelar":
+            if v in ("camara", "roi"):
+                if v == "roi" and self.volver == "calibrar":
+                    self.roi_borrador = self.roi_previa      # vuelve la propuesta del paso 3
+                pa.vista = self.volver
+            elif v == "calibrar":
+                self._cancelar_calibracion()
+            elif v in ("revisando", "aviso_canal", "avanzada"):
+                self.revisor = self.revision = None
+                pa.vista = "inicio"
             return
-        if pa.vista == "camara":
-            return self._accion_ajustes(a)
-        if pa.vista == "roi":
-            return self._accion_roi(a)
-        if pa.vista == "aprender":
-            return self._accion_aprender(a)
-        if a == "grabar":
+        if a == "salir" and v in ("avanzada", "inicio"):
+            pa.preguntar("¿Cerrar el contador?\nLa sesión se guarda antes de cerrar.", "salir_si", "Sí, salir")
+        elif a == "apagar" and v == "inicio":
+            pa.preguntar("¿Apagar la Raspberry Pi?\nEspere a que la pantalla quede negra antes de desenchufar.",
+                         "apagar_si", "Sí, apagar")
+        elif a == "calibrar" and v in ("inicio", "aviso_canal"):
+            self._calibrar()
+        elif v == "inicio":
+            if a == "comenzar":
+                self._comenzar()
+            elif a == "avanzada":
+                pa.vista = "avanzada"
+        elif v == "aviso_canal":
+            if a == "revisar":
+                self._comenzar(sugerir=False)
+            elif a == "contar_igual":
+                res = self.revision
+                # Con otra luz el fondo guardado ya no sirve: se estima uno nuevo (canal vacío)
+                self._empezar(None if res is not None and res.luz_cambio
+                              else rv.cargar_fondo(self.cfg.datos, self.p))
+                if res is not None and self.sesion:
+                    self.sesion.evento(f"se conto con aviso: {len(res.objetos)} objetos, luz {res.luz:+.0%}")
+        elif v == "calibrar":
+            self._accion_calibrar(a)
+        elif v == "camara":
+            self._accion_ajustes(a)
+        elif v == "roi":
+            self._accion_roi(a)
+        elif v == "avanzada":
+            self.volver = "avanzada"
+            if a == "camara":
+                self.borrador = aj.copiar(self.cfg.camara)
+                self.perfil_borrador = self.cfg.perfil
+                self.nitidez_max = 0.0
+                pa.vista = "camara"
+            elif a == "roi":
+                self.roi_borrador = self._roi_actual()
+                self.roi_auto_borrador = self.cfg.roi_auto
+                pa.vista = "roi"
+            elif a == "fondo":
+                self._calibrar(solo_fondo=True)
+        elif v == "contando":
+            self._accion_contando(a)
+
+    def _accion_contando(self, a: str):
+        pa = self.pantalla
+        if a == "detener":
+            self._detener()
+        elif a == "sesion":
+            pa.preguntar("¿Poner el conteo en cero?\nEl conteo actual queda guardado en el registro.", "sesion_si",
+                         "Sí, a cero")
+        elif a == "grabar":
             if self.grabadora.activa:
                 self._detener_grabacion()
             else:
                 try:
                     r = self.grabadora.iniciar(self.sesion.dir, self.p.ancho, self.p.alto, self.fuente.fps_nominal,
-                                               dict(perfil=self.p.id, camara=self._info_sesion()["camara"],
+                                               dict(perfil=self.p.id, camara=self._info_camara(),
                                                     roi=self._roi_actual()))
                     self.sesion.evento(f"inicio de grabacion {r.name}")
                     self._avisar(f"Grabando {r.name}")
                 except RuntimeError as e:
                     self._avisar(str(e), ROJO)
-        elif a == "sesion":
-            d = self._cerrar_sesion()
-            self._nueva_sesion()
-            self._avisar(f"Sesión anterior guardada: {d.name}" if d else "Nueva sesión")
-        elif a == "fondo":
-            self.contador.nuevo_fondo()
-            self.sesion.evento("fondo estimado otra vez")
-            self.r = None
-        elif a == "camara":
-            self.borrador = aj.copiar(self.cfg.camara)
-            self.perfil_borrador = self.cfg.perfil
-            self.nitidez_max = 0.0
-            pa.vista = "camara"
-        elif a == "roi":
-            self.roi_borrador = self._roi_actual()
-            self.roi_auto_borrador = self.cfg.roi_auto
-            pa.vista = "roi"
-        elif a == "aprender":
-            self.aprendizaje = Aprendizaje(self.p)
-            pa.vista = "aprender"
-        elif a == "salir":
-            pa.preguntar("¿Cerrar el contador?\nLa sesión se guarda antes de cerrar.", "salir_si", "Sí, salir")
-        elif a == "apagar":
-            pa.preguntar("¿Apagar la Raspberry Pi?\nLa sesión se guarda antes de apagar.", "apagar_si", "Sí, apagar")
 
     # ------------------------------------------------------------------ aprender los peces
     def _accion_aprender(self, a: str):
         ap = self.aprendizaje
         if ap is None:
             return
-        if a == "calcular" and ap.estado == "recolectando" and ap.segundos >= MINIMO_S and ap.cuadros:
+        if a in ("empezar", "continuar") and ap.estado == "esperando":
+            ap.comenzar()
+        elif a == "calcular" and ap.estado == "recolectando" and ap.segundos >= MINIMO_S and ap.cuadros:
             ap.calcular()                     # en otro hilo: el conteo y la pantalla siguen
         elif a == "seguir":
             ap.seguir()
@@ -289,13 +508,17 @@ class App:
             except Exception as e:
                 self._avisar(f"No se pudo guardar el perfil: {e}", ROJO, 10)
                 return
-            self.aprendizaje = None
-            self.pantalla.vista = "principal"
+            # Fin del tutorial: el fondo del paso 2 y el perfil aprendido quedan para cada conteo
+            rv.guardar_fondo(self.contador.fondo_completo, self.cfg.datos)
             self.cfg.perfil, self.perfil_borrador = q.id, q.id
+            self.cfg.calibracion = dict(perfil=q.id, fecha=datetime.now().isoformat(timespec="minutes"),
+                                        camara=self.cfg.camara.huella())
             aj.guardar(self.cfg, self.a.config)
             self.p = q
-            self._nueva_sesion()              # el fondo se vuelve a estimar: el canal debe estar vacío
-            self._avisar(f"Perfil «{q.nombre}» guardado y en uso: nueva sesión")
+            self.contador = self.aprendizaje = self.paso = None
+            self.solo_fondo = False
+            self.pantalla.vista = "inicio"
+            self._avisar(f"Calibración guardada (perfil «{q.nombre}»). Ya puede comenzar a contar.", VERDE, 15)
 
     # ------------------------------------------------------------------ ROI
     CLAVES_ROI = {"rx0": "roi_x0", "ry0": "roi_y0", "rde": "roi_der", "rin": "roi_inf"}
@@ -323,12 +546,14 @@ class App:
             self._poner_roi(k, b[k] + signo * self.roi_paso)
         elif a[:-1] == "paso":
             self.roi_paso = aj.siguiente(aj.PASOS_ROI, self.roi_paso, signo)
-        elif a[:-1] == "auto":
+        elif a[:-1] == "auto" and self.volver != "calibrar":   # desde el tutorial no se muestra
             self.roi_auto_borrador = not self.roi_auto_borrador
         elif a == "detectar":
             fondo = self.contador.fondo_completo if self.contador else None
             if fondo is None:
-                self._avisar("Todavía no hay fondo: espere a que termine de estimarse", NARANJA)
+                fondo = rv.cargar_fondo(self.cfg.datos, self.p)
+            if fondo is None:
+                self._avisar("Todavía no hay fondo: estímelo primero (canal vacío)", NARANJA)
                 return
             self.roi_detectada = deteccion_roi.detectar(fondo)
             if self.roi_detectada:
@@ -338,7 +563,7 @@ class App:
         elif a == "aplicar":
             self._aplicar_roi()
 
-    def _aplicar_roi(self):
+    def _aplicar_roi(self, volver: str | None = None):
         nuevo = dict(self.roi_borrador)
         cambio = nuevo != self._roi_actual()
         if cambio and self.roi_auto_borrador and nuevo != self.roi_detectada:
@@ -347,17 +572,19 @@ class App:
             self._avisar("ROI manual: la detección automática queda desactivada", NARANJA)
         self.cfg.roi_auto = self.roi_auto_borrador
         aj.guardar(self.cfg, self.a.config)
-        self.pantalla.vista = "principal"
+        self.pantalla.vista = volver or self.volver
         if not cambio:
             return
         try:
-            q = pf.guardar_roi(self.p.id, nuevo)
+            q = pf.guardar_roi(self.p.id, nuevo, canal=self.p.canal or None)
         except pf.PerfilInvalido as e:
             self._avisar(str(e), ROJO, 10)
             return
-        self.contador.cambiar_perfil(q)       # se recorta el mismo fondo: el conteo sigue
+        if self.contador is not None:
+            self.contador.cambiar_perfil(q)   # se recorta el mismo fondo: no hay que estimarlo otra vez
         self.r = None
         self._usar_roi(q, "ROI aplicada")
+        self.roi_borrador = self._roi_actual()
 
     def _accion_ajustes(self, a: str):
         b, m = self.borrador, (self.fuente.meta if self.fuente else {}) or {}
@@ -373,10 +600,8 @@ class App:
         elif clave == "fps":
             b.fps = aj.siguiente(aj.CUADROS_S, b.fps, signo)
             b.exposicion_us = min(b.exposicion_us, b.exposicion_max)
-        elif clave == "vol":
-            b.volteo = aj.VOLTEOS[(aj.VOLTEOS.index(b.volteo) + signo) % len(aj.VOLTEOS)]
-        elif clave == "gir":
-            b.giro = aj.GIROS[(aj.GIROS.index(b.giro if b.giro in aj.GIROS else 0) + signo) % len(aj.GIROS)]
+        elif clave == "sen":
+            b.invertido = not b.invertido
         elif clave == "per":
             ids = [i for i, _ in pf.disponibles()]
             self.perfil_borrador = ids[(ids.index(self.perfil_borrador) + signo) % len(ids)]
@@ -389,30 +614,29 @@ class App:
             self._aplicar()
 
     def _aplicar(self):
+        calibrado = self._calibrado()
         cambio_cam = vars(self.borrador) != vars(self.cfg.camara)
         cambio_perfil = self.perfil_borrador != self.cfg.perfil
         self.cfg.camara, self.cfg.perfil = self.borrador, self.perfil_borrador
         aj.guardar(self.cfg, self.a.config)
-        self.pantalla.vista = "principal"
+        self.pantalla.vista = self.volver
         if cambio_perfil:
-            self.p = pf.cargar(self.cfg.perfil)
-        # Un perfil de otra orientación necesita otro giro (y otro tamaño de captura): se reinicia la cámara
-        otro_giro = aj.giro_efectivo(self.p, self.cfg.camara.giro)[0] != self.giro
-        if (cambio_cam or otro_giro) and self.a.fuente == "camara":
-            if self.grabadora.activa:
-                self._detener_grabacion()
+            self.p = self._cargar_perfil(self.cfg.perfil)
+        # Con la cámara el canal no cambia con el pez: el giro y el tamaño siguen iguales; sólo se reinicia
+        # la cámara si cambió algún ajuste suyo (o, con otro canal, el giro)
+        if (cambio_cam or aj.giro(self.p) != self.giro) and self.a.fuente == "camara":
             self.fuente.cerrar()
             self._abrir_fuente()
             self.cuadro = None
+        # (fuera de «contando»: no hay sesión ni contador que cambiar)
         if cambio_perfil:
-            self._nueva_sesion()
-            self._avisar(f"Perfil {self.p.nombre}: nueva sesión")
+            self._avisar(f"Perfil {self.p.nombre}" + ("" if self._calibrado() else
+                                                       ": sin calibrar con este equipo"), NARANJA, 8)
+        elif calibrado and not self._calibrado():
+            self._avisar("Cambió la luz, los cuadros por segundo o el sentido: vuelva a pasar por «Calibrar»",
+                         NARANJA, 10)
         elif cambio_cam:
-            self.contador.nuevo_fondo()
-            self.sesion.evento("ajustes de camara: " + " ".join(self.cfg.camara.argumentos()))
-            self.sesion.info["camara"] = self._info_sesion()["camara"]
-            self.r = None
-            self._avisar("Ajustes aplicados: se estima el fondo otra vez")
+            self._avisar("Ajustes aplicados", VERDE)
 
     # ------------------------------------------------------------------ dibujo
     def _vigilar_imagen(self, sin: float):
@@ -434,12 +658,11 @@ class App:
         cuadro = ins.get("cuadro")
         p = self.p
         avisos = []
+        calibrado = self._calibrado()
+        if not calibrado:
+            avisos.append(("Equipo sin calibrar: el conteo podría ser erróneo (pulse «Calibrar» en el inicio)", NARANJA))
         if self.a.fuente == "camara" and self.cfg.camara.automatica:
-            avisos.append(("Exposición, ganancia o balance automáticos: fíjalos antes de contar (Ajustes de cámara)", NARANJA))
-        if p.estado != "calibrado":
-            avisos.append((f"Perfil «{p.id}» sin calibrar: el conteo todavía no es fiable", NARANJA))
-        if self.aviso_giro and self.a.fuente == "camara":
-            avisos.append((self.aviso_giro, NARANJA))
+            avisos.append(("Exposición automática: se fija en el primer paso de «Calibrar»", NARANJA))
         sin = f.sin_imagen_s if f.en_vivo and not f.fin else 0.0
         self._vigilar_imagen(sin)
         if sin > SIN_IMAGEN_S:
@@ -454,7 +677,9 @@ class App:
         if self.mensaje and time.monotonic() > self.mensaje_hasta:
             self.mensaje = None
         nit = None
-        if cuadro is not None and self.pantalla.vista == "camara":
+        vista = self.pantalla.vista
+        brillo = self._brillo(cuadro if sin <= SIN_IMAGEN_S else None) if vista == "calibrar" and self.paso == 0 else None
+        if cuadro is not None and vista == "camara":   # el enfoque es del técnico (al instalar)
             gris = cv2.cvtColor(cuadro[p.recorte], cv2.COLOR_BGR2GRAY)
             nit = float(cv2.Laplacian(cv2.resize(gris, None, fx=.5, fy=.5), cv2.CV_32F).var())
             self.nitidez_max = max(self.nitidez_max, nit)
@@ -462,7 +687,8 @@ class App:
         if disco is not None and disco < 5:
             avisos.append((f"Quedan {disco:.1f} GB libres", ROJO))
         return Estado(
-            cuadro=cuadro, dets=ins.get("dets"), perfil=p, sin_imagen=sin > SIN_IMAGEN_S,
+            cuadro=cuadro, dets=ins.get("dets"), perfil=p, giro=self.giro if self.a.fuente == "camara" else 0,
+            sin_imagen=sin > SIN_IMAGEN_S,
             total=k.total, confirmados=k.confirmados, recuperados=k.recuperados, pendientes=k.pendientes,
             estimando_fondo=ins.get("progreso") if not f.fin else None,
             sesion_inicio=self.sesion.inicio if self.sesion else None,
@@ -475,9 +701,32 @@ class App:
             nitidez_max=self.nitidez_max if nit is not None else None, avisos=avisos, mensaje=self.mensaje,
             teclado=any(s.teclado for s in self.salidas),
             roi_borrador=self.roi_borrador, roi_paso=self.roi_paso, roi_auto=self.roi_auto_borrador,
+            roi_tutorial=self.volver == "calibrar",
             roi_detectada=self.roi_detectada,
-            hay_fondo=bool(self.contador is not None and self.contador.fondo_completo is not None),
-            aprender=self._estado_aprender())
+            hay_fondo=bool(self.contador is not None and self.contador.fondo_completo is not None)
+            or rv.ruta_fondo(self.cfg.datos).exists(),
+            aprender=self._estado_aprender(), calibrado=calibrado, calibracion_fecha=self._fecha_calibracion(),
+            ultima=self.ultima, revision=self.revisor.progreso if self.revisor else None,
+            objetos=list(self.revision.objetos) if self.revision else [],
+            luz=self.revision.luz if self.revision and self.revision.luz_cambio else None,
+            paso=self.paso, solo_fondo=self.solo_fondo, brillo=brillo,
+            camara_auto=self.a.fuente == "camara" and self.cfg.camara.automatica)
+
+    def _brillo(self, cuadro) -> dict:
+        """Paso 1 del tutorial: ¿hay luz? (con la cámara en automático, también mira si la exposición
+        está al límite, porque entonces compensa la falta de luz)."""
+        cam = self.cfg.camara
+        auto = self.a.fuente == "camara" and cam.automatica
+        return rv.evaluar_brillo(cuadro, self.p, self.fuente.meta if self.fuente else None,
+                                 cam.exposicion_max if auto else None)
+
+    def _fecha_calibracion(self) -> str:
+        c = self.cfg.calibracion or {}
+        try:
+            return f"{datetime.fromisoformat(c['fecha']):%d/%m/%Y %H:%M}" + (
+                "" if c.get("perfil") == self.p.id else f" (perfil {c.get('perfil')})")
+        except (KeyError, TypeError, ValueError):
+            return ""
 
     def _estado_aprender(self) -> dict | None:
         ap = self.aprendizaje
@@ -489,9 +738,12 @@ class App:
     # ------------------------------------------------------------------ bucle
     def ejecutar(self) -> int:
         self._abrir_fuente()
-        self._nueva_sesion()
-        print(f"Perfil: {self.p.nombre} [{self.p.estado}]. Estimando el fondo {self.a.fondo_s:g} s: "
-              f"el canal debe estar vacio. Datos en {Path(self.cfg.datos).expanduser()}", flush=True)
+        estado = "calibrado" if self._calibrado() else "SIN CALIBRAR"
+        print(f"Perfil: {self.p.nombre} [{self.p.estado}]; equipo {estado}. Datos en "
+              f"{Path(self.cfg.datos).expanduser()}", flush=True)
+        if self.a.comenzar or self.a.salir_al_terminar:
+            # Contar desde ya, sin pantalla de inicio ni revisión (pruebas con videos)
+            self._empezar(rv.cargar_fondo(self.cfg.datos, self.p))
         self._publicar()
         hilo = threading.Thread(target=self._contar, name="conteo", daemon=True)
         hilo.start()
@@ -512,6 +764,8 @@ class App:
                         print(self.fuente.error, file=sys.stderr, flush=True)
                     elif self.a.salir_al_terminar:
                         self.codigo = SALIR
+                with self.cerrojo:
+                    self._avanzar()
                 ahora = time.perf_counter()
                 if ahora - t_vista >= periodo:
                     if t_vista:
@@ -561,7 +815,10 @@ def argumentos(argv=None) -> argparse.Namespace:
     ap.add_argument("--datos", help="carpeta de sesiones y grabaciones (por defecto ~/fishcounter_datos)")
     ap.add_argument("--config", type=Path, default=aj.RUTA, help="archivo de configuración")
     ap.add_argument("--tiempo-real", action="store_true", help="con un video: reproducirlo a su velocidad")
-    ap.add_argument("--salir-al-terminar", action="store_true", help="con un video: cerrar al terminarlo")
+    ap.add_argument("--salir-al-terminar", action="store_true",
+                    help="con un video: contar desde el principio y cerrar al terminarlo")
+    ap.add_argument("--comenzar", action="store_true",
+                    help="contar desde el arranque, sin pantalla de inicio ni revisión del canal")
     return ap.parse_args(argv)
 
 
