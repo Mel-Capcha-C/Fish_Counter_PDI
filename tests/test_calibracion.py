@@ -222,7 +222,8 @@ class AprenderEnVivo(unittest.TestCase):
         ap.calcular()
         ap.esperar()
         self.assertEqual(ap.estado, "listo", ap.error)
-        self.assertEqual(ap.filas[0][0], "Dirección")
+        self.assertEqual(ap.filas[0], ("Hacia dónde van los peces", "correcto  ✓"))     # para el cliente
+        self.assertEqual(ap.detalle[0][0], "Dirección")                                 # para el técnico
         q = ap.guardar(self.perfiles)
         self.assertEqual((q.id, q.estado), ("lubina_auto", "parcial"))
         for x in (150, 350, 500):
@@ -249,7 +250,10 @@ class AprenderEnVivo(unittest.TestCase):
         ap.calcular()
         ap.esperar()
         self.assertEqual(ap.estado, "error")
-        self.assertIn("Siga dejando pasar peces", ap.error)
+        self.assertEqual(ap.titulo_error, "Faltan peces")
+        self.assertIn("Seguir aprendiendo", ap.error)
+        self.assertNotIn("pares", ap.error)                                         # sin términos técnicos
+        self.assertTrue(0 <= ap.avance < 1)
         ap.seguir()
         self.assertEqual(ap.estado, "recolectando")
         self.assertRaises(RuntimeError, ap.guardar, self.perfiles)

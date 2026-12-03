@@ -71,7 +71,7 @@ Publicar una versión: pruebas en verde, `__version__` en `fishcounter/__init__.
 - Dataset FCDataZJU (no está en git) en `21601548/FCDataZJU/` con `MicropterusSalmoides/` (lubina, 26
   videos) y `CarassiusAuratus/` (carpín, 26 videos). Sin él, las pruebas de regresión se omiten.
 - Pruebas: `fcounter\Scripts\python -m unittest tests.test_nucleo tests.test_optimizacion tests.test_interfaz tests.test_vivo tests.test_calibracion`
-  (78 pruebas; `test_pipeline.py` es del prototipo viejo). En consola sin pantalla usar
+  (92 pruebas; `test_pipeline.py` es del prototipo viejo). En consola sin pantalla usar
   `QT_QPA_PLATFORM=offscreen`. El aviso "moov atom not found" de una prueba es esperado.
 - Interfaz: `fcounter\Scripts\python -m fishcounter [video]`.
 - Raspberry Pi 5 (8 GB, ventilador): usuario `fish`, Python 3.13.5, OpenCV 4.10 del sistema. Cada PC
@@ -178,11 +178,26 @@ La prueba en vivo con la cámara ya se hizo en parte (IMX477, giro de 90°, ROI,
      ±15 %; «Contar igual» no bloquea) y, si el equipo nunca se calibró, sugiere calibrar. «Volver a
      estimar el fondo» sólo en la configuración avanzada; «Actualizar sola» (ROI con cada fondo) en «no» de
      fábrica y oculta en el tutorial; en el tutorial, sin tarjetas técnicas ni aviso «sin calibrar» (pedido
-     por el usuario). Falta: PIN para la avanzada;
+     por el usuario). PIN de la avanzada HECHO el 02/12 (`2468` de fábrica, `"pin"` en `vivo.json`);
    - HECHO el 02/12: con la cámara, el canal es el de la instalación (`ajustes.CANAL` = `pi5`) para
      cualquier pez (antes `trucha` traía el del dataset y no giraba); «Voltear» y «Girar» se unieron en
      «Sentido de los peces» (suben/bajan); cambiar luz, fps o sentido deja el equipo «sin calibrar»; la
      pantalla muestra la cámara sin girar (horizontal, peces que suben) y el conteo usa la girada;
+   - Perfiles (decidido el 02/12; etapa 1 HECHA): fábrica (código, sólo lectura; lubina y carpín se
+     siguen mostrando) + cliente (`~/fishcounter_datos/perfiles`); equipo y pez se calibran por separado;
+     «Aprender» actualiza el perfil del cliente (versión anterior en `versiones/`). Probablemente haga
+     falta un perfil por rango de talla (4-7 / 7-10 cm): sin verificar con truchas. Etapa 2 HECHA (02/12):
+     pantalla «Perfiles de pez» («Crear nuevo perfil de pez» resaltado bajo la lista, desde la trucha de
+     fábrica; usar, aprender, crear una copia, eliminar a una papelera; «Volver a la versión anterior» se
+     QUITÓ de la pantalla por poco intuitiva, decidido con el usuario) y etapa 3 HECHA (02/12): teclado en pantalla y «Cambiar el nombre» (sugiere «Trucha
+     4-7 cm» / «Trucha 7-10 cm»; se pide al crear un perfil);
+   - HECHO el 02/12: recorrido como piscicultor → 5 errores corregidos (equipo calibrado tras el paso 3,
+     confirmar «Detener», «Volver» en avisos, crear perfil al guardar el nombre, PIN) y **textos sin
+     términos técnicos** («Contando» sin tarjetas de cámara/proceso/carpeta ni confirmados/recuperados;
+     «Poner en cero»; «Aprender» con «Faltan peces» + barra y resultado en palabras; números en la nota
+     del perfil). Quedan del recorrido: sin «Atrás» en el tutorial, el perfil se elige en dos lugares,
+     sin resumen ni historial al terminar, el perfil `juguete` visible para el cliente, «Grabar video»
+     junto a los controles del conteo; el tiempo por cuadro ya no se ve en pantalla (usar el benchmark);
    - asistente: falta dirección (medir hacia dónde van y fijar el giro solo; hoy «Aprender» sólo avisa)
      y ajuste fino (un lote contado a mano → probar combinaciones de umbral/área/cimas en la grabación y
      quedarse con la más cercana);

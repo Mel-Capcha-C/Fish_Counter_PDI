@@ -25,6 +25,8 @@ class Ventana:
             cv2.setWindowProperty(NOMBRE, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
         self._eventos: list = []
         cv2.setMouseCallback(NOMBRE, self._raton)
+        # En la Pi (sin escritorio) se usa la pantalla táctil: no se muestran las teclas
+        self.teclado = not os.environ.get("QT_QPA_PLATFORM", "").startswith("linuxfb")
 
     def _raton(self, ev, x, y, *_):
         if ev == cv2.EVENT_LBUTTONDOWN:       # un toque en la pantalla táctil llega igual
@@ -71,8 +73,8 @@ const v=document.getElementById('v');
 v.addEventListener('click',e=>{const r=v.getBoundingClientRect();
  fetch('/clic?x='+Math.round((e.clientX-r.left)*v.naturalWidth/r.width)+'&y='+
  Math.round((e.clientY-r.top)*v.naturalHeight/r.height),{method:'POST'})});
-document.addEventListener('keydown',e=>{const k=e.key==='Escape'?'\\x1b':e.key;
- if(k.length===1||k==='\\x1b')fetch('/tecla?k='+encodeURIComponent(k),{method:'POST'})});
+document.addEventListener('keydown',e=>{const k={Escape:'\\x1b',Enter:'\\r',Backspace:'\\b'}[e.key]||e.key;
+ if(k.length===1)fetch('/tecla?k='+encodeURIComponent(k),{method:'POST'})});
 </script></html>"""
 
 

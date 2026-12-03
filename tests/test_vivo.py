@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from fishcounter.core.motor import Conteo  # noqa: E402
 from fishcounter.vivo import ajustes as aj  # noqa: E402
 from fishcounter.vivo.app import main  # noqa: E402
 from fishcounter.vivo.grabadora import Grabadora  # noqa: E402
-from fishcounter.vivo.pantalla import Estado, Pantalla  # noqa: E402
+from fishcounter.vivo.pantalla import Estado, Pantalla, _hms  # noqa: E402
 from fishcounter.vivo.registro import Contador, Sesion  # noqa: E402
 
 
@@ -77,7 +78,7 @@ class PantallaBotones(unittest.TestCase):
     def test_clics_y_teclas(self):
         for w, h in ((1920, 1080), (1280, 720)):
             pa = Pantalla(w, h)
-            for vista, acciones, tecla in (("inicio", ("comenzar", "calibrar", "avanzada", "apagar"), ("i", "comenzar")),
+            for vista, acciones, tecla in (("inicio", ("comenzar", "calibrar", "perfiles", "avanzada", "apagar"), ("i", "comenzar")),
                                            ("contando", ("grabar", "sesion", "detener"), ("g", "grabar")),
                                            ("avanzada", ("camara", "roi", "fondo", "salir", "cancelar"), ("f", "fondo"))):
                 pa.vista = vista
@@ -125,8 +126,9 @@ class PantallaBotones(unittest.TestCase):
         # Diálogo con dos opciones propias (sugerencia de calibrar)
         pa.preguntar("Sin calibrar\nlinea 2\nlinea 3", "calibrar", "Calibrar ahora", "contar_igual", "Contar igual")
         pa.dibujar(self.e)
-        self.assertEqual(sorted(b.accion for b in pa.botones), ["calibrar", "contar_igual"])
+        self.assertEqual(sorted(b.accion for b in pa.botones), ["calibrar", "cancelar", "contar_igual"])
         self.assertEqual(pa.tecla("n"), "contar_igual")
+        self.assertTrue(all(b.x + b.w <= 1920 for b in pa.botones))
         self.assertTrue(all(b.y + b.h <= 1080 for b in pa.botones))
 
 
@@ -176,7 +178,26 @@ class PantallaTutorial(unittest.TestCase):
             ("revisando", dict(revision=.5), ["cancelar"]),
             ("inicio", dict(calibrado=True, calibracion_fecha="01/12/2026 10:00", ultima=(datetime(2026, 12, 1), 37),
                             mensaje=("Conteo terminado: 37 peces", (0, 200, 0))),
-             ["comenzar", "calibrar", "avanzada", "apagar"]),
+             ["comenzar", "calibrar", "perfiles", "avanzada", "apagar"]),
+            # «Perfiles de pez»: uno de fábrica en uso (no se elimina) y uno del equipo con versión anterior
+            ("perfiles", dict(perfiles=[
+                dict(id="trucha", nombre="Trucha (Oncorhynchus mykiss)", fabrica=True, aprendido="", en_uso=True),
+                dict(id="p001", nombre="Trucha 4-7 cm", fabrica=False, aprendido="02/12/2026", en_uso=False)],
+                perfil_sel="p001"),
+             ["crear", "sel:trucha", "sel:p001", "usar", "aprender", "copiar", "renombrar", "eliminar", "cancelar"]),
+            ("perfiles", dict(perfiles=[
+                dict(id="trucha", nombre="Trucha (Oncorhynchus mykiss)", fabrica=True, aprendido="", en_uso=True)],
+                perfil_sel="trucha"),
+             ["crear", "sel:trucha", "aprender", "copiar", "cancelar"]),
+            # «Renombrar»: sugerencias, teclado (4 filas + Mayús, Espacio, Borrar, Limpiar), Guardar y Cancelar
+            ("renombrar", dict(nombre_borrador="Trucha", sugerencias=["Trucha 4-7 cm", "Trucha 7-10 cm"]),
+             ["sug:0", "sug:1"] + [f"k:{c}" for c in "1234567890-qwertyuiopasdfghjklñzxcvbnmáéíóú"]
+             + ["mayus", "espacio", "borrar", "limpiar", "guardar_nombre", "cancelar"]),
+            ("pin", dict(pin_largo=0), [f"d:{c}" for c in "123456789"] + ["borrar", "d:0", "cancelar"]),
+            ("pin", dict(pin_largo=3), [f"d:{c}" for c in "123456789"] + ["borrar", "d:0", "entrar_pin", "cancelar"]),
+            ("renombrar", dict(nombre_borrador=""),                     # sin nombre, «Guardar» apagado
+             [f"k:{c}" for c in "1234567890-qwertyuiopasdfghjklñzxcvbnmáéíóú"]
+             + ["mayus", "espacio", "borrar", "limpiar", "cancelar"]),
         ]
         for tam in ((1920, 1080), (1280, 720)):
             pa = Pantalla(*tam)
@@ -319,10 +340,36 @@ class Giro(unittest.TestCase):
         esc, w, h, xi, _, _ = pa._imagen
         self.assertEqual(round(h * esc), pa.vh)                       # cabe entera en alto
         self.assertGreater(xi, 0)                                      # centrada, con franjas a los lados
-        self.assertEqual(int(im[pa.barra + 10, 5].max()), 0)
+        from fishcounter.vivo.pantalla import FONDO
+        self.assertEqual(tuple(int(v) for v in im[pa.barra + 10, 5]), FONDO)   # franjas del color de la interfaz
         a = pa.clic(xi + round(360 * esc), pa.barra + round(640 * esc))
         x, y = (int(v) for v in a[7:].split(","))
         self.assertLessEqual(max(abs(x - 360), abs(y - 640)), 3)
+
+    def test_sin_datos_tecnicos_al_contar(self):
+        """Al contar, bajo el video sólo lo que entiende el cliente (sin cámara, proceso ni carpeta); las
+        tarjetas técnicas quedan para la configuración avanzada, los ajustes y la zona."""
+        from datetime import datetime
+        e = Estado(cuadro=np.full((720, 1280, 3), 200, np.uint8), perfil=pf.cargar("lubina"), fuente="camara",
+                   ajustes=aj.AjustesCamara(), borrador=aj.AjustesCamara(), perfil_borrador="lubina",
+                   roi_borrador={k: 0 for k in pf.ROI}, ms=9.5, pantalla_fps=20, total=12, disco_gb=100,
+                   sesion_inicio=datetime(2026, 12, 2, 10, 15), sesion_s=754, carpeta="2026-12-02_10-15-00")
+        for vista in ("contando", "avanzada", "camara", "roi"):
+            pa = Pantalla(1920, 1080)
+            pa.vista = vista
+            textos = []
+            original = pa._t
+            pa._t = lambda im, s, *a, _o=original, **k: (textos.append(s), _o(im, s, *a, **k))
+            pa.dibujar(e)
+            for palabra in ("Tiempo por cuadro", "Cola · perdidos", "Confirmados", "Recuperados", "Por decidir",
+                            "Resetear conteo"):
+                self.assertNotIn(palabra, textos, vista)
+            contando = vista == "contando"
+            self.assertEqual("Pantalla" in textos, not contando, vista)        # tarjetas técnicas
+            self.assertEqual("Carpeta" in textos, not contando, vista)
+            if contando:
+                self.assertIn("Poner en cero", textos)
+                self.assertIn(f"desde las 10:15  ·  lleva {_hms(754)}", textos)
 
     def test_pantalla_sin_girar(self):
         """Con la cámara, el conteo usa la imagen girada (720x1280) y la pantalla la muestra como la ve
@@ -365,6 +412,114 @@ class Giro(unittest.TestCase):
 def pa_naranja():
     from fishcounter.vivo.pantalla import NARANJA
     return NARANJA
+
+
+class Perfiles(unittest.TestCase):
+    """Perfiles de fábrica (sólo lectura) y del cliente (en sus datos)."""
+
+    def setUp(self):
+        from fishcounter.vivo.perfiles import Almacen
+        self.d = tempfile.TemporaryDirectory()
+        self.al = Almacen(self.d.name, canal=aj.CANAL)
+        self.antes = {r.name: r.read_bytes() for r in pf.CARPETA.glob("*.json")}
+
+    def tearDown(self):
+        # Los perfiles de fábrica (los del repositorio) nunca se tocan
+        self.assertEqual({r.name: r.read_bytes() for r in pf.CARPETA.glob("*.json")}, self.antes)
+        self.d.cleanup()
+
+    def test_lista_de_fabrica(self):
+        L = self.al.lista()
+        self.assertEqual({x["id"] for x in L}, {"trucha", "lubina", "carassius", "juguete"})
+        self.assertTrue(all(x["fabrica"] and not x["aprendido"] for x in L))
+        p = self.al.cargar("lubina")
+        self.assertEqual((p.canal, p.ancho, p.alto, p.aprendido), ("pi5", 720, 1280, ""))
+
+    def test_aprender_crea_y_despues_actualiza(self):
+        p = self.al.cargar("trucha")
+        q = self.al.guardar_aprendido(p, dict(area_min=200), "nota 1")
+        self.assertEqual((q.id, q.nombre, q.estado, q.area_min, q.canal), ("p001", "Trucha", "parcial", 200, "pi5"))
+        self.assertTrue(q.aprendido)
+        self.assertFalse(self.al.es_fabrica("p001"))
+        self.assertEqual(self.al.versiones("p001"), [])
+        r = self.al.guardar_aprendido(q, dict(area_min=250), "nota 2")
+        self.assertEqual((r.id, r.area_min, r.nota), ("p001", 250, "nota 2"))
+        v = self.al.versiones("p001")
+        self.assertEqual(len(v), 1)
+        self.assertEqual(json.loads(v[0].read_text(encoding="utf8"))["valores"]["area_min"], 200)
+        otra = self.al.guardar_aprendido(self.al.cargar("trucha"), {}, "otra")   # otra vez desde fábrica
+        self.assertEqual((otra.id, otra.nombre), ("p002", "Trucha 2"))
+        self.assertEqual([x["id"] for x in self.al.lista()][:2], ["p001", "p002"])
+
+    def test_nuevo_eliminar_y_version(self):
+        n1 = self.al.nuevo("trucha")
+        n2 = self.al.nuevo("trucha")
+        self.assertEqual([(n1.id, n1.nombre), (n2.id, n2.nombre)], [("p001", "Trucha"), ("p002", "Trucha 2")])
+        self.assertEqual((n1.aprendido, n1.estado, n1.umbral), ("", "sin_calibrar", pf.cargar("trucha").umbral))
+        self.assertEqual(self.al.nuevo("p002").nombre, "Trucha 3")      # a partir de uno del cliente
+        with self.assertRaises(pf.PerfilInvalido):
+            self.al.eliminar("trucha")
+        self.al.eliminar("p002")
+        self.assertFalse(self.al.existe("p002"))
+        with self.assertRaises(pf.PerfilInvalido):
+            self.al.volver_a_version("p001")                            # sin versiones
+        a = self.al.guardar_aprendido(n1, dict(area_min=200), "1")       # en el mismo segundo: no se pisan
+        self.al.guardar_aprendido(a, dict(area_min=250), "2")
+        self.assertEqual(len(self.al.versiones("p001")), 2)
+        self.assertEqual(self.al.volver_a_version("p001").area_min, 200)
+        self.assertEqual(self.al.volver_a_version("p001").area_min, 250)  # volver otra vez deshace
+        self.assertEqual(len(self.al.versiones("p001")), 2)
+
+    def test_copiar(self):
+        c = self.al.copiar("trucha")
+        self.assertEqual((c.id, c.nombre, c.umbral, c.aprendido), ("p001", "Trucha copia", pf.cargar("trucha").umbral, ""))
+        a = self.al.guardar_aprendido(c, dict(area_min=200), "1")
+        c2 = self.al.copiar(a.id)                                       # copia lo aprendido
+        self.assertEqual((c2.nombre, c2.area_min, c2.aprendido), ("Trucha copia copia", 200, a.aprendido))
+        self.assertEqual(self.al.copiar("trucha").nombre, "Trucha copia 2")
+        self.al.renombrar("p001", "x" * 32)
+        self.assertEqual(len(self.al.copiar("p001").nombre), 32)       # no pasa del largo máximo
+
+    def test_renombrar(self):
+        n = self.al.nuevo("trucha")
+        self.assertEqual(self.al.sugerencias("p001"), ["Trucha 4-7 cm", "Trucha 7-10 cm"])
+        self.al.renombrar("p001", "  Trucha   4-7 cm ")                 # se limpian los espacios
+        self.assertEqual(self.al.cargar("p001").nombre, "Trucha 4-7 cm")
+        self.assertEqual(self.al.versiones("p001"), [])                 # renombrar no crea versión
+        self.assertEqual(self.al.nuevo("p001").nombre, "Trucha")        # «Trucha 4-7 cm» → base «Trucha»
+        self.assertEqual(self.al.sugerencias("p002"), ["Trucha 7-10 cm"])
+        for malo, texto in (("", "Escriba"), ("trucha 4-7 CM", "Ya hay"), ("x" * 40, "largo")):
+            self.assertIn(texto, self.al.problema_nombre(malo, "p002"))
+            with self.assertRaises(pf.PerfilInvalido):
+                self.al.renombrar("p002", malo)
+        self.assertEqual(self.al.problema_nombre("Trucha 4-7 cm", "p001"), "")   # su propio nombre vale
+        with self.assertRaises(pf.PerfilInvalido):
+            self.al.renombrar("trucha", "Otra")
+        # Volver a la versión anterior no deshace el nombre
+        a = self.al.guardar_aprendido(n, dict(area_min=200), "1")
+        self.al.renombrar("p001", "Trucha chica")
+        self.assertEqual(self.al.volver_a_version("p001").nombre, "Trucha chica")
+
+    def test_la_zona_es_del_equipo(self):
+        p = self.al.cargar("trucha")
+        roi = dict(roi_x0=11, roi_y0=22, roi_der=33, roi_inf=44)
+        q = self.al.guardar_roi(p, roi)
+        self.assertEqual({k: getattr(q, k) for k in pf.ROI}, roi)
+        self.assertTrue((Path(self.d.name) / "perfiles" / "canal_pi5.json").exists())
+        # Vale para cualquier pez (es del canal del equipo), y no toca el canal de fábrica
+        self.assertEqual(self.al.cargar("lubina").roi_x0, 11)
+        self.assertNotEqual(pf.cargar("juguete").roi_x0, 11)
+        # Con un video del dataset, el canal FCDataZJU no se cambia
+        from fishcounter.vivo.perfiles import Almacen
+        with self.assertRaises(pf.PerfilInvalido):
+            Almacen(self.d.name).guardar_roi(pf.cargar("lubina"), roi)
+
+    def test_configuracion_anterior(self):
+        r = Path(self.d.name) / "vivo.json"
+        r.write_text(json.dumps({"perfil": "trucha", "calibracion": {"perfil": "trucha_auto", "fecha": "2026-12-01T10:00",
+                                                                     "camara": {"fps": 30}}}))
+        cfg = aj.cargar(r)
+        self.assertEqual(cfg.equipo, {"fecha": "2026-12-01T10:00", "camara": {"fps": 30}})
 
 
 class SinImagen(unittest.TestCase):
@@ -512,6 +667,7 @@ class Recorrido(unittest.TestCase):
         a.roi_borrador = a._roi_actual()                                # sin tocar los perfiles del repositorio
         a.accion("continuar")
         self.assertEqual(a.paso, 3)
+        self.assertTrue(a._equipo_calibrado())                          # el equipo ya quedó calibrado
         ap = a.aprendizaje
         # Mientras se leen las instrucciones no se junta nada ni corre el tiempo
         self.assertEqual(ap.estado, "esperando")
@@ -524,10 +680,53 @@ class Recorrido(unittest.TestCase):
         self.pasar(self.vacio, 3)
         self.assertEqual(ap.cuadros, 3)
         ap.estado, ap.valores = "listo", {}
-        with mock.patch.object(Aprendizaje, "guardar", return_value=pf.cargar("lubina")):
-            a.accion("guardar")
+        a.accion("guardar")                                             # en los datos (carpeta temporal)
         self.assertEqual(a.pantalla.vista, "inicio")
         self.assertTrue(a._calibrado())
+
+    def test_cancelar_el_paso_4_deja_el_equipo_calibrado(self):
+        """Si hoy no se logra aprender los peces, lo hecho en los pasos 1 a 3 no se pierde."""
+        a = self.app
+        a.accion("calibrar")
+        self.pasar(self.vacio)
+        a.accion("continuar")
+        a.accion("continuar")
+        self.pasar(self.vacio, 6)
+        a.roi_borrador = a._roi_actual()
+        a.accion("continuar")
+        self.assertEqual(a.paso, 3)
+        a.accion("cancelar")
+        self.assertEqual(a.pantalla.vista, "inicio")
+        self.assertTrue(a._equipo_calibrado())
+        self.assertFalse(a._calibrado())                                # falta el pez
+        self.assertTrue((Path(self.d.name) / "calibracion" / "fondo.npy").exists())
+        self.assertIsNotNone(aj.cargar(a.a.config).equipo)
+        a.accion("comenzar")                                            # ofrece aprender, no recalibrar todo
+        self.assertEqual(a.pantalla.dialogo[1], "aprender_pez")
+
+    def test_pin_de_la_configuracion_avanzada(self):
+        a, pa = self.app, self.app.pantalla
+        a.accion("avanzada")
+        self.assertEqual(pa.vista, "pin")
+        for k in "1111":
+            a.accion(pa.tecla(k))
+        a.accion("entrar_pin")
+        self.assertEqual(pa.vista, "pin")                               # PIN incorrecto
+        self.assertIn("PIN incorrecto", a.mensaje[0])
+        self.assertEqual(a.pin_borrador, "")
+        for k in aj.PIN_FABRICA + "9":
+            a.accion(f"d:{k}")
+        a.accion("borrar")
+        a.accion(pa.tecla("\r"))                                       # Enter
+        self.assertEqual(pa.vista, "avanzada")
+        a.accion("cancelar")
+        a.accion("avanzada")                                            # se pide cada vez
+        self.assertEqual(pa.vista, "pin")
+        a.accion(pa.tecla("\x1b"))
+        self.assertEqual(pa.vista, "inicio")
+        a.cfg.pin = ""                                                  # sin PIN: directo
+        a.accion("avanzada")
+        self.assertEqual(pa.vista, "avanzada")
 
     def test_primera_vez_sugiere_calibrar(self):
         a = self.app
@@ -536,11 +735,182 @@ class Recorrido(unittest.TestCase):
         a.accion("comenzar")
         self.assertEqual(a.pantalla.dialogo[1], "calibrar")
         self.assertIsNone(a.contador)                                   # no empezó a contar
+        a.accion("cancelar")                                            # «Volver»: nada
+        self.assertEqual((a.pantalla.vista, a.pantalla.dialogo, a.contador), ("inicio", None, None))
+        a.accion("comenzar")
         a.accion("contar_igual")                                        # sin fondo guardado: se estima ahora
         self.assertEqual(a.pantalla.vista, "contando")
         self.assertIsNone(a.contador.motor)
         self.pasar(self.vacio, 6)
         self.assertIsNotNone(a.contador.motor)
+
+    def test_paso_1_mide_la_luz_en_automatico(self):
+        """Con valores fijos de una calibración anterior, el paso 1 vuelve a automático; «Continuar» fija
+        los nuevos y cancelar devuelve los de antes."""
+        a = self.app
+        a.a.fuente = "camara"                                           # (la fuente sigue siendo falsa)
+        viejos = aj.AjustesCamara(exposicion_us=33000, ganancia=2.0, balance=[2.9, 1.8], fps=40)
+        a.cfg.camara = aj.copiar(viejos)
+        with mock.patch.object(a, "_reiniciar_camara") as reiniciar:
+            a.accion("calibrar")
+            self.assertEqual(a.paso, 0)
+            cam = a.cfg.camara
+            self.assertEqual((cam.exposicion_us, cam.ganancia, cam.balance, cam.fps), (0, 0.0, None, 40))
+            self.assertEqual(reiniciar.call_count, 1)
+            a.accion("cancelar")                                        # nada cambia
+            self.assertEqual(vars(a.cfg.camara), vars(viejos))
+            self.assertEqual(a.pantalla.vista, "inicio")
+            a.accion("calibrar")
+            a.fuente.meta = {"ExposureTime": 12000, "AnalogueGain": 1.5, "ColourGains": [3.1, 1.6]}
+            self.pasar(self.vacio)
+            a.accion("continuar")
+            self.assertEqual(a.paso, 1)
+            cam = a.cfg.camara                                          # los valores de la luz de hoy
+            self.assertEqual((cam.exposicion_us, cam.ganancia, cam.balance), (12000, 1.5, [3.1, 1.6]))
+            guardada = json.loads((Path(self.d.name) / "vivo.json").read_text(encoding="utf-8"))["camara"]
+            self.assertEqual(guardada["exposicion_us"], 12000)
+            a.accion("cancelar")                                        # a medias: vuelven los de antes
+            self.assertEqual(vars(a.cfg.camara), vars(viejos))
+            guardada = json.loads((Path(self.d.name) / "vivo.json").read_text(encoding="utf-8"))["camara"]
+            self.assertEqual(guardada["exposicion_us"], 33000)
+        a.fuente.meta = {}
+        a.a.fuente = "video.avi"
+
+    def test_otro_perfil_solo_aprende_el_pez(self):
+        """Con el equipo calibrado, un perfil que no conoce a los peces va directo a «Aprender los peces»
+        (paso 4) con el fondo guardado: no se repiten la luz, el fondo ni la zona."""
+        a = self.app
+        self.calibrar()
+        equipo = dict(a.cfg.equipo)
+        a.perfil_borrador = "carassius"                                 # otro perfil de fábrica
+        a.borrador = aj.copiar(a.cfg.camara)
+        a.pantalla.vista, a.volver = "camara", "inicio"
+        a.accion("aplicar")
+        self.assertEqual(a.p.id, "carassius")
+        self.assertTrue(a._equipo_calibrado())
+        self.assertFalse(a._calibrado())
+        self.assertEqual(a._estado().aprendido_fecha, "")
+        a.accion("comenzar")
+        self.assertEqual(a.pantalla.dialogo[1], "aprender_pez")
+        a.accion("aprender_pez")
+        self.assertEqual((a.pantalla.vista, a.paso, a.solo_pez), ("calibrar", 3, True))
+        self.assertIsNotNone(a.contador.motor)                          # el fondo guardado: sin estimar
+        a.accion("empezar")
+        self.pasar(self.vacio, 3)
+        a.aprendizaje.estado, a.aprendizaje.valores = "listo", {}
+        a.accion("guardar")
+        self.assertEqual((a.p.id, a.p.nombre), ("p002", "Carpín"))
+        self.assertTrue(a._calibrado())
+        self.assertEqual(a.cfg.equipo, equipo)                          # el equipo no se tocó
+        # Volver a aprender un perfil del cliente lo ACTUALIZA y guarda la versión anterior
+        a.accion("calibrar")
+        a._cancelar_calibracion()
+        a._calibrar(solo_pez=True)
+        a.accion("empezar")
+        a.aprendizaje.estado, a.aprendizaje.valores = "listo", {}
+        a.accion("guardar")
+        self.assertEqual(a.p.id, "p002")
+        self.assertEqual(len(a.almacen.versiones("p002")), 1)
+        self.assertEqual([x["id"] for x in a.almacen.lista()][:2], ["p001", "p002"])
+
+    def test_pantalla_de_perfiles(self):
+        """Desde el inicio: elegir, crear, copiar, usar, aprender y eliminar."""
+        a = self.app
+        self.calibrar()                                                 # equipo calibrado; p001 = «Lubina negra»
+        a.accion("perfiles")
+        self.assertEqual((a.pantalla.vista, a.perfil_sel), ("perfiles", "p001"))
+        e = a._estado()
+        self.assertEqual([(x["id"], x["en_uso"]) for x in e.perfiles][:2], [("p001", True), ("lubina", False)])
+        a.accion("eliminar")                                            # el que está en uso no se elimina
+        self.assertIsNone(a.pantalla.dialogo)
+        a.accion("sel:trucha")
+        a.accion("eliminar")                                            # ni uno de fábrica
+        self.assertIsNone(a.pantalla.dialogo)
+        antes = len(a.almacen.lista())
+        a.accion("crear")                                               # pide el nombre...
+        self.assertEqual(a.pantalla.vista, "renombrar")
+        a.accion("cancelar")                                            # ...y «Cancelar» no crea nada
+        self.assertEqual((a.pantalla.vista, len(a.almacen.lista())), ("perfiles", antes))
+        a.accion("crear")                                               # a partir de trucha (de fábrica)
+        a.accion("guardar_nombre")                                      # con el nombre propuesto
+        nuevo = a.perfil_sel
+        self.assertEqual(a.almacen.cargar(nuevo).nombre, "Trucha")
+        self.assertEqual(a.p.id, "p001")                                # crear no cambia el que está en uso
+        self.assertEqual(a.pantalla.vista, "perfiles")
+        a.accion("usar")
+        self.assertEqual((a.p.id, a.cfg.perfil), (nuevo, nuevo))
+        self.assertFalse(a._calibrado())                                # sin aprender
+        a.accion("aprender")                                            # directo al paso 4
+        self.assertEqual((a.pantalla.vista, a.paso, a.solo_pez), ("calibrar", 3, True))
+        a.accion("empezar")
+        self.pasar(self.vacio, 2)
+        a.aprendizaje.estado, a.aprendizaje.valores = "listo", dict(area_min=200)
+        a.accion("guardar")
+        self.assertEqual((a.p.id, a.p.area_min), (nuevo, 200))
+        a._calibrar(solo_pez=True)                                      # aprende otra vez: 250
+        a.accion("empezar")
+        a.aprendizaje.estado, a.aprendizaje.valores = "listo", dict(area_min=250)
+        a.accion("guardar")
+        self.assertEqual(a.p.area_min, 250)
+        a.accion("perfiles")
+        a.accion("copiar")                                              # copia con lo aprendido, sin usarla
+        copia = a.almacen.cargar(a.perfil_sel)
+        self.assertEqual((copia.nombre, copia.area_min, bool(copia.aprendido), a.p.id),
+                         ("Trucha copia", 250, True, nuevo))
+        self.assertEqual(a.pantalla.vista, "perfiles")
+        a.accion("sel:p001")                                            # eliminar otro: a la papelera
+        a.accion("eliminar")
+        a.accion("cancelar")                                            # «Cancelar» en el diálogo: nada
+        self.assertTrue(a.almacen.existe("p001"))
+        a.accion("eliminar")
+        a.accion("eliminar_si")
+        self.assertFalse(a.almacen.existe("p001"))
+        self.assertEqual(len(list((Path(self.d.name) / "perfiles" / "eliminados").glob("pez_p001_*.json"))), 1)
+        self.assertEqual(a.perfil_sel, nuevo)
+        a.accion("cancelar")
+        self.assertEqual(a.pantalla.vista, "inicio")
+
+    def test_renombrar_con_el_teclado(self):
+        """Crear un perfil pide el nombre; teclado en pantalla, sugerencias por talla y teclado físico."""
+        a, pa = self.app, self.app.pantalla
+        self.calibrar()                                                 # p001 = «Lubina negra», en uso
+        a.accion("perfiles")
+        a.accion("crear")
+        self.assertEqual((pa.vista, a.nombre_borrador, a._estado().nombre_nuevo), ("renombrar", "Trucha", True))
+        self.assertEqual(a._estado().sugerencias, ["Trucha 4-7 cm", "Trucha 7-10 cm"])
+        a.accion("sug:0")
+        a.accion("guardar_nombre")
+        nuevo = a.perfil_sel
+        self.assertEqual((pa.vista, a.almacen.cargar(nuevo).nombre), ("perfiles", "Trucha 4-7 cm"))
+        # Otra vez: la primera letra va sola en mayúscula; teclas físicas también escriben
+        a.accion("renombrar")
+        self.assertEqual(a._estado().sugerencias, ["Trucha 4-7 cm", "Trucha 7-10 cm"])  # su nombre vale
+        a.accion("limpiar")
+        for k in ("k:t", "k:r", "k:u"):
+            a.accion(k)
+        a.accion("espacio")
+        a.accion("espacio")                                             # dos espacios seguidos no
+        for k in "chica":
+            a.accion(pa.tecla(k))
+        a.accion(pa.tecla("x"))
+        a.accion(pa.tecla("\b"))                                       # retroceso
+        self.assertEqual(a.nombre_borrador, "Tru chica")
+        a.accion(pa.tecla("\r"))                                       # Enter guarda
+        self.assertEqual(a.almacen.cargar(nuevo).nombre, "Tru chica")
+        # Un nombre repetido (sin importar mayúsculas) no se guarda y se avisa
+        a.accion("sel:p001")
+        a.accion("renombrar")
+        a.accion("limpiar")
+        for c in "tru CHICA":
+            a.accion(pa.tecla(c))
+        a.accion("guardar_nombre")
+        self.assertEqual(pa.vista, "renombrar")
+        self.assertIn("Ya hay un perfil", a.mensaje[0])
+        a.accion(pa.tecla("\x1b"))                                     # Esc: sin cambios
+        self.assertEqual((pa.vista, a.p.nombre), ("perfiles", "Lubina negra"))
+        a.accion("sel:trucha")
+        a.accion("renombrar")                                           # los de fábrica no
+        self.assertEqual(pa.vista, "perfiles")
 
     def test_cambiar_la_camara_pide_calibrar(self):
         a = self.app
@@ -558,8 +928,12 @@ class Recorrido(unittest.TestCase):
     def test_calibrar_y_contar(self):
         a = self.app
         self.calibrar()
-        self.assertEqual(json.loads((Path(self.d.name) / "vivo.json").read_text(encoding="utf-8"))
-                         ["calibracion"]["perfil"], "lubina")
+        cfg = json.loads((Path(self.d.name) / "vivo.json").read_text(encoding="utf-8"))
+        self.assertTrue(cfg["equipo"]["fecha"])
+        # «lubina» es de fábrica: lo aprendido queda en un perfil NUEVO del cliente, en sus datos
+        self.assertEqual(cfg["perfil"], "p001")
+        self.assertTrue((Path(self.d.name) / "perfiles" / "pez_p001.json").exists())
+        self.assertEqual((a.p.id, a.p.nombre), ("p001", "Lubina negra"))
         a.accion("comenzar")                                            # ya calibrado: sin sugerencia
         self.assertIsNone(a.pantalla.dialogo)
         self.revisar(self.vacio)
@@ -571,7 +945,13 @@ class Recorrido(unittest.TestCase):
         a.accion("sesion_si")
         self.assertNotEqual(a.sesion.dir, primera)
         self.assertIsNotNone(a.contador.motor)
+        a.accion("detener")                                             # pide confirmación
+        self.assertEqual((a.pantalla.dialogo[1], a.pantalla.dialogo[4]), ("detener_si", "Seguir contando"))
+        a.accion("cancelar")                                            # «Seguir contando»
+        self.assertEqual(a.pantalla.vista, "contando")
+        self.assertIsNotNone(a.contador)
         a.accion("detener")
+        a.accion("detener_si")
         self.assertEqual(a.pantalla.vista, "inicio")
         self.assertIsNone(a.contador)
         self.assertEqual(a.ultima[1], 0)
@@ -593,6 +973,7 @@ class Recorrido(unittest.TestCase):
         self.revisar(self.vacio)
         self.assertEqual(a.pantalla.vista, "contando")
         a.accion("detener")
+        a.accion("detener_si")
         # Un pez que pasa no es un objeto quieto
         a.accion("comenzar")
         for k in range(6):
@@ -603,6 +984,7 @@ class Recorrido(unittest.TestCase):
         a._avanzar()
         self.assertEqual(a.pantalla.vista, "contando")
         a.accion("detener")
+        a.accion("detener_si")
         # Otra luz: se avisa de la luz (no de «objetos») y «Contar igual» estima un fondo nuevo
         a.accion("comenzar")
         self.revisar(np.full((720, 1280, 3), 140, np.uint8))
@@ -616,6 +998,7 @@ class Recorrido(unittest.TestCase):
 
     def test_avanzada_y_fondo(self):
         a = self.app
+        a.cfg.pin = ""
         a.accion("avanzada")
         self.assertEqual(a.pantalla.vista, "avanzada")
         a.accion("fondo")

@@ -45,6 +45,9 @@ class Aprendizaje:
         self.filas: list[tuple[str, str]] = []
         self.avisos: list[str] = []
         self.error = ""
+        self.titulo_error = ""                # «Faltan peces», «Sentido al revés»...
+        self.avance = None                    # 0-1: cuánto de lo necesario había al faltar peces
+        self.detalle: list[tuple[str, str]] = []   # los números (para el técnico; quedan en la nota)
         self.resumen = ""
         self._hilo: threading.Thread | None = None
 
@@ -96,22 +99,36 @@ class Aprendizaje:
             valores, inf, avisos = autocalibrar([dict(self.cajas)], p)
             q = p.con(**valores)
         except DireccionIncorrecta as e:
-            self.error = (f"Los peces van {sentido(e.dx, e.dy)}; el contador necesita que crucen de "
-                          "izquierda a derecha: cambie «Sentido de los peces» en la configuración avanzada.")
+            self.titulo_error = "Los peces van al revés"
+            self.error = ("El contador espera los peces en el otro sentido. Avise al técnico: hay que cambiar "
+                          f"«Sentido de los peces» en la configuración avanzada. (Detalle: van {sentido(e.dx, e.dy)}.)")
             self.estado = "error"
             return
-        except DatosInsuficientes:
-            self.error = (f"Todavía hay pocos peces reconocibles de un cuadro al siguiente (hacen falta "
-                          f"{MIN_PARES} pares y {MIN_TERNAS} ternas). Siga dejando pasar peces.")
+        except DatosInsuficientes as e:
+            self.titulo_error = "Faltan peces"
+            if e.pares is not None and e.ternas is not None:
+                self.avance = min(1.0, e.pares / MIN_PARES, e.ternas / MIN_TERNAS)
+            falta = f" Lleva más o menos el {self.avance:.0%} de lo necesario." if self.avance is not None else ""
+            self.error = ("Todavía pasaron pocos peces para aprender." + falta + " Pulse «Seguir aprendiendo», "
+                          "deje pasar más peces y vuelva a pulsar «Calcular».")
             self.estado = "error"
             return
         except Exception as e:                # nunca debe tumbar la interfaz
-            self.error = f"No se pudo calcular: {e}"
+            self.titulo_error = "No se pudo calcular"
+            self.error = f"Algo falló al calcular. Pruebe otra vez; si sigue, avise al técnico. (Detalle: {e})"
             self.estado = "error"
             return
-        self.valores, self.avisos = valores, avisos
+        self.valores = valores
+        # Los valores que quedaron en un límite del perfil: un aviso simple (el detalle va en la nota)
+        self.avisos = (["Algunos valores quedaron en el límite permitido. Si después el conteo no sale bien, "
+                        "avise al técnico."] if avisos else [])
         self.resumen = f"{inf.pares} pares y {inf.ternas} ternas; {inf.vistas:.1f} vistas por pez"
-        self.filas = [
+        if avisos:
+            self.resumen += "; en el límite: " + "; ".join(avisos)
+        # Para el cliente, sólo si salió bien; los números quedan en ``detalle`` y en la nota del perfil
+        self.filas = [("Hacia dónde van los peces", "correcto  ✓"), ("Tamaño de los peces", "aprendido  ✓"),
+                      ("Velocidad al pasar", "aprendida  ✓")]
+        self.detalle = [
             ("Dirección", f"{sentido(inf.dx, inf.dy)}  ✓"),
             ("Avance por cuadro", f"{q.salto(350, 360) / p.fx:.0f} px  (antes {p.salto(350, 360) / p.fx:.0f})"),
             ("Tamaño típico", f"{math.exp(q.pob_w) / p.fx:.0f} × {math.exp(q.pob_h) / p.fy:.0f} px  "
@@ -121,8 +138,15 @@ class Aprendizaje:
         ]
         self.estado = "listo"
 
+    def nota(self, hoy: datetime | None = None) -> str:
+        """Texto que queda en el perfil: cuándo y con qué se aprendió."""
+        p, hoy = self.p, hoy or datetime.now()
+        return (f"Movimiento y talla aprendidos en vivo el {hoy:%Y-%m-%d %H:%M} desde «{p.id}» "
+                f"({self.cuadros} cuadros, {self.resumen}). Segmentación y separación como «{p.id}». "
+                "Falta validar con un lote contado a mano.")
+
     def guardar(self, carpeta: Path = pf.CARPETA) -> pf.Perfil:
-        """Guarda el resultado como perfil NUEVO (estado «parcial») y lo devuelve. El de partida no cambia."""
+        """(En la PC.) Guarda el resultado como perfil NUEVO (estado «parcial») y lo devuelve. El de partida no cambia."""
         if self.estado != "listo":
             raise RuntimeError("No hay resultado que guardar")
         p, hoy = self.p, datetime.now()
@@ -131,9 +155,6 @@ class Aprendizaje:
         id_ = next(f"{base}_auto{n if n > 1 else ''}" for n in range(1, 1000)
                    if f"{base}_auto{n if n > 1 else ''}" not in existentes)
         nombre = re.sub(r"\s*\(auto[^)]*\)$", "", p.nombre) + f" (auto {hoy:%d/%m %H:%M})"
-        nota = (f"Movimiento y talla aprendidos en vivo el {hoy:%Y-%m-%d %H:%M} desde «{p.id}» "
-                f"({self.cuadros} cuadros, {self.resumen}). Segmentación y separación como «{p.id}». "
-                "Falta validar con un lote contado a mano.")
         pf.guardar_como(p.con(**self.valores), id_, nombre, p.canal or pf.canal_de(p.id, carpeta), carpeta,
-                        estado="parcial", nota=nota)
+                        estado="parcial", nota=self.nota(hoy))
         return pf.cargar(id_, carpeta, p.canal or None)

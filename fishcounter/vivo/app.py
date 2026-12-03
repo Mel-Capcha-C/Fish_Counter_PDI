@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import traceback
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -40,7 +41,8 @@ from . import ajustes as aj, revision as rv, sistema
 from .aprender import MINIMO_S, Aprendizaje
 from .fuentes import CamaraPi, Captura, Fuente
 from .grabadora import Grabadora
-from .pantalla import NARANJA, ROJO, VERDE, Estado, Pantalla, margenes_vista, tamano
+from .perfiles import LARGO_NOMBRE, PEZ_NUEVO, Almacen
+from .pantalla import FILAS_PERFILES, NARANJA, ROJO, VERDE, Estado, Pantalla, margenes_vista, tamano
 from .registro import Contador, Sesion
 from .salidas import Ninguna, Ventana, Web, ip_local
 
@@ -51,6 +53,8 @@ SIN_IMAGEN_S = 2.0                           # segundos sin cuadros de la cámar
 class App:
     def __init__(self, a: argparse.Namespace, cfg: aj.Configuracion):
         self.a, self.cfg = a, cfg
+        # Perfiles de fábrica (código) y del cliente (datos); con la cámara, sobre el canal del equipo
+        self.almacen = Almacen(Path(cfg.datos).expanduser(), aj.CANAL if a.fuente == "camara" else None)
         self.p = self._cargar_perfil(cfg.perfil)
         self.pantalla = Pantalla(*self._tamano())
         self.salidas = self._salidas()
@@ -74,7 +78,15 @@ class App:
         self.revision: rv.Resultado | None = None       # lo que encontró (vista «aviso_canal»)
         self.paso: int | None = None                    # paso del tutorial «Calibrar»
         self.solo_fondo = False                         # el tutorial sólo para el fondo (desde avanzada)
+        self.solo_pez = False                           # sólo «Aprender los peces» (el equipo ya está calibrado)
+        self.perfil_sel: str = cfg.perfil               # elegido en «Perfiles de pez»
+        self.perfil_pag = 0
+        self.nombre_borrador = ""                       # «Renombrar»: lo escrito con el teclado
+        self.mayus = True                               # la próxima letra va en mayúscula
+        self.nombre_nuevo = False                       # se pone nombre a un perfil por crear
+        self.pin_borrador = ""                          # PIN de la configuración avanzada (lo escrito)
         self.volver = "avanzada"                        # adónde vuelven los ajustes y la ROI
+        self.camara_previa: aj.AjustesCamara | None = None   # la de antes de «Calibrar» (para cancelar)
         self.roi_previa: dict | None = None             # propuesta de ROI del tutorial antes de «Ajustar a mano»
         self.ultima: tuple | None = None                # (fecha, total) del último conteo terminado
         self.fin_avisado = False
@@ -172,7 +184,7 @@ class App:
     def _cargar_perfil(self, id_: str) -> pf.Perfil:
         """Con la cámara, el pez va sobre el canal de la instalación (``pi5``), sea cual sea la especie:
         el tamaño, la zona y el giro son del equipo, no del pez. Con un video, sobre su propio canal."""
-        return pf.cargar(id_, canal=aj.CANAL if self.a.fuente == "camara" else None)
+        return self.almacen.cargar(id_)
 
     def _info_camara(self) -> dict | None:
         """Ajustes de la cámara y la orientación APLICADA (para la sesión y las grabaciones)."""
@@ -207,12 +219,12 @@ class App:
         if not self.cfg.roi_auto:
             return None
         if d is None:
-            self._avisar("No se pudo detectar la ROI (¿canal vacío?): se usa la guardada", NARANJA)
+            self._avisar("No se encontraron los bordes del canal: se usa la zona anterior", NARANJA)
             return None
         if all(abs(d[k] - v) <= 4 for k, v in self._roi_actual().items()):
             return None                       # casi igual: no se reescribe el perfil por unos píxeles
         try:
-            q = pf.guardar_roi(self.p.id, d, canal=self.p.canal or None)
+            q = self.almacen.guardar_roi(self.p, d)
         except pf.PerfilInvalido as e:        # p. ej. el canal de FCDataZJU: no se toca
             print(e, flush=True)
             return None
@@ -246,18 +258,29 @@ class App:
         return d
 
     # ------------------------------------------------------------------ comenzar y detener
-    def _calibrado(self) -> bool:
-        """El equipo se calibró con el tutorial para el perfil en uso, el fondo sigue guardado y, con la
+    def _equipo_calibrado(self) -> bool:
+        """El EQUIPO (luz, fondo y zona) se calibró con el tutorial, el fondo sigue guardado y, con la
         cámara, la luz, los cuadros por segundo y el sentido no cambiaron después."""
-        c = self.cfg.calibracion or {}
+        c = self.cfg.equipo or {}
         misma_camara = self.a.fuente != "camara" or c.get("camara") == self.cfg.camara.huella()
-        return c.get("perfil") == self.p.id and misma_camara and rv.ruta_fondo(self.cfg.datos).exists()
+        return bool(c.get("fecha")) and misma_camara and rv.ruta_fondo(self.cfg.datos).exists()
+
+    def _calibrado(self) -> bool:
+        """Listo para contar: el equipo calibrado y el perfil en uso aprendido en vivo."""
+        return self._equipo_calibrado() and bool(self.p.aprendido)
 
     def _comenzar(self, sugerir: bool = True):
         pa = self.pantalla
-        if sugerir and not self._calibrado():
+        if sugerir and not self._equipo_calibrado():
             pa.preguntar("Este equipo todavía no está calibrado\nSin calibrar, el conteo podría ser erróneo.\n"
                          "Se recomienda calibrar antes de contar.", "calibrar", "Calibrar ahora",
+                         "contar_igual", "Contar igual")
+            return
+        if sugerir and not self.p.aprendido:
+            # El equipo está bien: sólo falta que este perfil conozca a los peces (paso 4 del tutorial)
+            pa.preguntar(f"El perfil «{self.p.nombre}» todavía no conoce a los peces\n"
+                         "El equipo ya está calibrado: sólo falta dejar pasar peces 1-2 minutos.\n"
+                         "Sin esto, el conteo podría ser erróneo.", "aprender_pez", "Aprender ahora",
                          "contar_igual", "Contar igual")
             return
         fondo = rv.cargar_fondo(self.cfg.datos, self.p)
@@ -272,13 +295,15 @@ class App:
         self._nueva_sesion(fondo)
         self.pantalla.vista = "contando"
         if fondo is None:
-            self._avisar("Estimando el fondo: el canal debe estar vacío unos segundos", NARANJA, 8)
+            self._avisar("Preparando el conteo: deje el canal vacío unos segundos", NARANJA, 8)
 
     def _detener(self):
+        inicio = self.sesion.inicio if self.sesion else None
         d = self._cerrar_sesion()
         self.pantalla.vista = "inicio"
         if d and self.ultima:
-            self._avisar(f"Conteo terminado: {self.ultima[1]} peces. Guardado en {d.name}", VERDE, 15)
+            horas = f" (de {inicio:%H:%M} a {datetime.now():%H:%M})" if inicio else ""
+            self._avisar(f"Conteo terminado: {self.ultima[1]} peces{horas}. Quedó guardado.", VERDE, 30)
 
     def _avanzar(self):
         """Lo que pasa solo, sin que se pulse nada (desde el bucle principal, con el cerrojo tomado)."""
@@ -302,13 +327,45 @@ class App:
             self._fondo_listo()
 
     # ------------------------------------------------------------------ tutorial «Calibrar»
-    def _calibrar(self, solo_fondo: bool = False):
+    def _calibrar(self, solo_fondo: bool = False, solo_pez: bool = False):
         self._cerrar_sesion()
         self.revisor = self.revision = None
-        self.solo_fondo = solo_fondo
+        fondo = rv.cargar_fondo(self.cfg.datos, self.p) if solo_pez else None
+        solo_pez = solo_pez and fondo is not None       # sin fondo guardado: el tutorial completo
+        self.solo_fondo, self.solo_pez = solo_fondo, solo_pez
         self.paso = 1 if solo_fondo else 0
         self.nitidez_max = 0.0
         self.pantalla.vista = "calibrar"
+        if solo_pez:
+            # Directo al paso 4, con el fondo y la zona del equipo
+            self.contador = Contador(self.p, self._cuadros_fondo(), fondo=fondo)
+            self.aprendizaje = Aprendizaje(self.p, empezar=False)
+            self.paso = 3
+            return
+        cam = self.cfg.camara
+        if not solo_fondo and self.a.fuente == "camara" and (cam.exposicion_us or cam.ganancia or cam.balance):
+            # Paso 1: la cámara vuelve a automático para medir la luz de HOY (si quedara con los valores
+            # fijos de una calibración anterior, otra luz daría una imagen muy oscura o muy clara). No se
+            # guarda: al pulsar «Continuar» se fijan los valores nuevos; al cancelar vuelven los de antes.
+            self.camara_previa = aj.copiar(cam)
+            self.cfg.camara = replace(aj.copiar(cam), exposicion_us=0, ganancia=0.0, balance=None)
+            self._reiniciar_camara()
+
+    def _guardar_equipo(self):
+        """Fin del paso 3: luz, fondo y zona ya están; el EQUIPO queda calibrado aunque después no se
+        logre aprender los peces (p. ej. hoy pasan pocos) o se cancele el paso 4."""
+        rv.guardar_fondo(self.contador.fondo_completo, self.cfg.datos)
+        self.cfg.equipo = dict(fecha=datetime.now().isoformat(timespec="minutes"), camara=self.cfg.camara.huella())
+        self.camara_previa = None             # los valores fijados en el paso 1 quedan
+        aj.guardar(self.cfg, self.a.config)
+        self._avisar("Equipo calibrado (luz, fondo y zona). Falta que aprenda los peces.", VERDE, 8)
+
+    def _reiniciar_camara(self):
+        """Vuelve a abrir la cámara con ``cfg.camara`` (rpicam-vid toma los ajustes al arrancar)."""
+        if self.a.fuente == "camara":
+            self.fuente.cerrar()
+            self._abrir_fuente()
+            self.cuadro = None
 
     def _al_estimar_calibracion(self, fondo: np.ndarray):
         """Fondo de la calibración: se detecta la ROI y se propone en el paso siguiente (no se aplica sola)."""
@@ -339,9 +396,7 @@ class App:
         cam.balance = [round(g[0], 4), round(g[1], 4)] if g else cam.balance
         self.cfg.camara = cam
         aj.guardar(self.cfg, self.a.config)
-        self.fuente.cerrar()
-        self._abrir_fuente()
-        self.cuadro = None
+        self._reiniciar_camara()
         self._avisar(f"Exposición fijada: {cam.exposicion_us} µs · ganancia {cam.ganancia:g}")
 
     def _accion_calibrar(self, a: str):
@@ -364,6 +419,7 @@ class App:
                 if self.roi_borrador != self._roi_actual():
                     self.roi_auto_borrador = self.cfg.roi_auto
                     self._aplicar_roi(volver="calibrar")
+                self._guardar_equipo()
                 self.aprendizaje = Aprendizaje(self.p, empezar=False)   # empieza con «Comenzar a aprender»
                 self.paso = 3
         elif a == "ajustar_roi" and self.paso == 2:
@@ -374,6 +430,11 @@ class App:
 
     def _cancelar_calibracion(self):
         self.contador = self.aprendizaje = None
+        self.solo_pez = False
+        if self.camara_previa is not None:    # calibración a medias: la cámara queda como estaba
+            self.cfg.camara, self.camara_previa = self.camara_previa, None
+            aj.guardar(self.cfg, self.a.config)
+            self._reiniciar_camara()
         self.pantalla.vista = "avanzada" if self.solo_fondo else "inicio"
         self.paso, self.solo_fondo = None, False
 
@@ -410,10 +471,17 @@ class App:
             if a == "sesion_si":
                 d = self._cerrar_sesion()
                 self._nueva_sesion(rv.cargar_fondo(self.cfg.datos, self.p))
-                self._avisar(f"Conteo a cero. El anterior quedó guardado en {d.name}" if d else "Conteo a cero")
+                self._avisar(f"Conteo en cero. El anterior ({self.ultima[1]} peces) quedó guardado."
+                             if d and self.ultima else "Conteo en cero")
                 return
             if a == "contar_igual":
                 self._comenzar(sugerir=False)
+                return
+            if a == "detener_si":
+                self._detener()
+                return
+            if a == "eliminar_si":
+                self._confirmar_perfil(a)
                 return
         v = pa.vista
         if a == "cancelar":
@@ -423,7 +491,9 @@ class App:
                 pa.vista = self.volver
             elif v == "calibrar":
                 self._cancelar_calibracion()
-            elif v in ("revisando", "aviso_canal", "avanzada"):
+            elif v in ("renombrar", "pin"):
+                pa.vista = "perfiles" if v == "renombrar" else "inicio"     # (crear: no se creó nada)
+            elif v in ("revisando", "aviso_canal", "avanzada", "perfiles"):
                 self.revisor = self.revision = None
                 pa.vista = "inicio"
             return
@@ -434,11 +504,23 @@ class App:
                          "apagar_si", "Sí, apagar")
         elif a == "calibrar" and v in ("inicio", "aviso_canal"):
             self._calibrar()
+        elif a == "aprender_pez" and v == "inicio":
+            self._calibrar(solo_pez=True)
         elif v == "inicio":
             if a == "comenzar":
                 self._comenzar()
             elif a == "avanzada":
-                pa.vista = "avanzada"
+                self.pin_borrador = ""
+                pa.vista = "pin" if self.cfg.pin else "avanzada"
+            elif a == "perfiles":
+                self._seleccionar(self.p.id)
+                pa.vista = "perfiles"
+        elif v == "perfiles":
+            self._accion_perfiles(a)
+        elif v == "renombrar":
+            self._accion_renombrar(a)
+        elif v == "pin":
+            self._accion_pin(a)
         elif v == "aviso_canal":
             if a == "revisar":
                 self._comenzar(sugerir=False)
@@ -474,7 +556,9 @@ class App:
     def _accion_contando(self, a: str):
         pa = self.pantalla
         if a == "detener":
-            self._detener()
+            total = (self.instantanea.get("conteo") or Conteo()).total
+            pa.preguntar(f"¿Detener el conteo?\nVan {total} peces. El conteo se guarda y vuelve al inicio.",
+                         "detener_si", "Sí, detener", texto_no="Seguir contando")
         elif a == "sesion":
             pa.preguntar("¿Poner el conteo en cero?\nEl conteo actual queda guardado en el registro.", "sesion_si",
                          "Sí, a cero")
@@ -504,21 +588,163 @@ class App:
             ap.seguir()
         elif a == "guardar" and ap.estado == "listo":
             try:
-                q = ap.guardar()
+                # Un perfil del cliente se actualiza (su versión anterior queda guardada); uno de fábrica
+                # da lugar a uno del cliente con el mismo nombre
+                q = self.almacen.guardar_aprendido(ap.p, ap.valores, ap.nota())
             except Exception as e:
                 self._avisar(f"No se pudo guardar el perfil: {e}", ROJO, 10)
                 return
-            # Fin del tutorial: el fondo del paso 2 y el perfil aprendido quedan para cada conteo
-            rv.guardar_fondo(self.contador.fondo_completo, self.cfg.datos)
-            self.cfg.perfil, self.perfil_borrador = q.id, q.id
-            self.cfg.calibracion = dict(perfil=q.id, fecha=datetime.now().isoformat(timespec="minutes"),
-                                        camara=self.cfg.camara.huella())
+            self.cfg.perfil, self.perfil_borrador = q.id, q.id   # (el equipo se guardó al terminar el paso 3)
             aj.guardar(self.cfg, self.a.config)
             self.p = q
             self.contador = self.aprendizaje = self.paso = None
-            self.solo_fondo = False
+            self.solo_fondo = self.solo_pez = False
             self.pantalla.vista = "inicio"
-            self._avisar(f"Calibración guardada (perfil «{q.nombre}»). Ya puede comenzar a contar.", VERDE, 15)
+            self._avisar(f"Guardado: el perfil «{q.nombre}» ya conoce a los peces. Puede comenzar a contar.",
+                         VERDE, 15)
+
+    # ------------------------------------------------------------------ perfiles de pez
+    def _usar_perfil(self, id_: str):
+        if id_ == self.cfg.perfil:
+            return
+        self.p = self._cargar_perfil(id_)
+        self.cfg.perfil = self.perfil_borrador = id_
+        aj.guardar(self.cfg, self.a.config)
+        self._avisar(f"Perfil en uso: «{self.p.nombre}»" + ("" if self.p.aprendido else
+                                                             " (todavía no aprendió los peces)"),
+                     VERDE if self.p.aprendido else NARANJA)
+
+    def _accion_perfiles(self, a: str):
+        pa, al = self.pantalla, self.almacen
+        if a.startswith("sel:"):
+            self.perfil_sel = a[4:]
+            return
+        if a in ("pag-", "pag+"):
+            self.perfil_pag = max(0, self.perfil_pag + (1 if a == "pag+" else -1))
+            return
+        sel = self.perfil_sel
+        try:
+            if a == "crear":                                        # «Crear nuevo perfil de pez»: primero
+                self._abrir_renombrar(nuevo=True)                   # el nombre; se crea al guardarlo
+                return
+            if not al.existe(sel):
+                return
+            if a == "usar":
+                self._usar_perfil(sel)
+            elif a == "aprender":
+                self._usar_perfil(sel)
+                self._calibrar(solo_pez=self._equipo_calibrado())   # sin el equipo, el tutorial completo
+            elif a == "copiar":
+                q = al.copiar(sel)
+                self._seleccionar(q.id)
+                self._avisar(f"Copia creada: «{q.nombre}». Con «Cambiar el nombre» se le pone otro", VERDE, 8)
+            elif a == "renombrar" and not al.es_fabrica(sel):
+                self._abrir_renombrar()
+            elif a == "eliminar" and not al.es_fabrica(sel) and sel != self.p.id:
+                pa.preguntar(f"¿Eliminar el perfil «{al.cargar(sel).nombre}»?\nSe mueve a la papelera del equipo: "
+                             "el técnico puede recuperarlo.", "eliminar_si", "Sí, eliminar")
+        except (pf.PerfilInvalido, OSError, ValueError) as e:
+            self._avisar(f"No se pudo: {e}", ROJO, 10)
+
+    def _accion_pin(self, a: str):
+        """Teclado numérico de la configuración avanzada: «d:<n>», borrar, entrar_pin."""
+        if a.startswith("d:") and a[2:].isdigit() and len(self.pin_borrador) < 8:
+            self.pin_borrador += a[2:]
+            self.mensaje = None
+        elif a == "borrar":
+            self.pin_borrador = self.pin_borrador[:-1]
+        elif a == "entrar_pin":
+            if self.pin_borrador == self.cfg.pin:
+                self.pantalla.vista = "avanzada"
+                self.mensaje = None
+            else:
+                self._avisar("PIN incorrecto. La configuración avanzada es para el técnico.", ROJO, 6)
+            self.pin_borrador = ""
+
+    def _seleccionar(self, id_: str):
+        """Elige un perfil en la lista y pasa a su página."""
+        self.perfil_sel = id_
+        ids = [x["id"] for x in self.almacen.lista()]
+        self.perfil_pag = ids.index(id_) // FILAS_PERFILES if id_ in ids else 0
+
+    def _abrir_renombrar(self, nuevo: bool = False):
+        al = self.almacen
+        self.nombre_borrador = al.nombre_libre(PEZ_NUEVO) if nuevo else al.cargar(self.perfil_sel).nombre
+        self.mayus, self.nombre_nuevo = False, nuevo
+        self.mensaje = None
+        self.pantalla.vista = "renombrar"
+
+    def _accion_renombrar(self, a: str):
+        """Teclado en pantalla (y el teclado físico): «k:<letra>», espacio, borrar, limpiar, mayus,
+        «sug:<n>» (un nombre sugerido) y guardar."""
+        n = self.nombre_borrador
+        if a.startswith("k:") and len(a) == 3:
+            c = a[2]
+            if c.isprintable() and len(n) < LARGO_NOMBRE:
+                if self.mayus and c.isalpha():
+                    c = c.upper()
+                n += c
+                self.mayus = False
+        elif a == "espacio" and n and not n.endswith(" ") and len(n) < LARGO_NOMBRE:
+            n += " "
+        elif a == "borrar":
+            n = n[:-1]
+        elif a == "limpiar":
+            n = ""
+        elif a == "mayus":
+            self.mayus = not self.mayus
+        elif a.startswith("sug:"):
+            sug = self._sugerencias()
+            i = int(a[4:]) if a[4:].isdigit() else -1
+            if 0 <= i < len(sug):
+                n = sug[i]
+        elif a == "guardar_nombre":
+            try:
+                if self.nombre_nuevo:
+                    q = self.almacen.nuevo(PEZ_NUEVO, n)
+                    self._seleccionar(q.id)
+                else:
+                    q = self.almacen.renombrar(self.perfil_sel, n)
+            except (pf.PerfilInvalido, OSError, ValueError) as e:
+                self._avisar(str(e), ROJO, 8)
+                return
+            if q.id == self.p.id:
+                self.p = q
+            self.pantalla.vista = "perfiles"
+            self._avisar(f"Perfil «{q.nombre}» " + ("creado, sin aprender. Para usarlo: «Usar este perfil» y "
+                                                    "«Aprender los peces»" if self.nombre_nuevo else "renombrado"),
+                         VERDE, 10 if self.nombre_nuevo else 6)
+            return
+        if not n:
+            self.mayus = True                               # la primera letra, en mayúscula
+        if n != self.nombre_borrador:
+            self.mensaje = None                             # al escribir se borra el aviso anterior
+        self.nombre_borrador = n
+
+    def _sugerencias(self) -> list[str]:
+        try:
+            if self.nombre_nuevo:
+                return self.almacen.sugerencias(PEZ_NUEVO, propio=False)
+            return self.almacen.sugerencias(self.perfil_sel)
+        except (pf.PerfilInvalido, OSError, ValueError):
+            return []
+
+    def _confirmar_perfil(self, a: str):
+        al, sel = self.almacen, self.perfil_sel
+        try:
+            if a == "eliminar_si" and sel != self.p.id:
+                nombre = al.cargar(sel).nombre
+                al.eliminar(sel)
+                self.perfil_sel = self.p.id
+                self._avisar(f"Perfil «{nombre}» eliminado (en la papelera del equipo)", VERDE)
+        except (pf.PerfilInvalido, OSError, ValueError) as e:
+            self._avisar(f"No se pudo: {e}", ROJO, 10)
+
+    def _info_perfiles(self) -> list[dict]:
+        if self.pantalla.vista not in ("perfiles", "renombrar"):
+            return []
+        return [dict(x, aprendido=self._fecha(x["aprendido"])[:10], en_uso=x["id"] == self.p.id)
+                for x in self.almacen.lista()]
 
     # ------------------------------------------------------------------ ROI
     CLAVES_ROI = {"rx0": "roi_x0", "ry0": "roi_y0", "rde": "roi_der", "rin": "roi_inf"}
@@ -576,7 +802,7 @@ class App:
         if not cambio:
             return
         try:
-            q = pf.guardar_roi(self.p.id, nuevo, canal=self.p.canal or None)
+            q = self.almacen.guardar_roi(self.p, nuevo)
         except pf.PerfilInvalido as e:
             self._avisar(str(e), ROJO, 10)
             return
@@ -603,7 +829,7 @@ class App:
         elif clave == "sen":
             b.invertido = not b.invertido
         elif clave == "per":
-            ids = [i for i, _ in pf.disponibles()]
+            ids = [x["id"] for x in self.almacen.lista()]
             self.perfil_borrador = ids[(ids.index(self.perfil_borrador) + signo) % len(ids)]
         elif a == "fijar" and m.get("ExposureTime"):
             b.exposicion_us = int(m["ExposureTime"])
@@ -659,10 +885,12 @@ class App:
         p = self.p
         avisos = []
         calibrado = self._calibrado()
-        if not calibrado:
+        if not self._equipo_calibrado():
             avisos.append(("Equipo sin calibrar: el conteo podría ser erróneo (pulse «Calibrar» en el inicio)", NARANJA))
+        elif not calibrado:
+            avisos.append((f"El perfil «{p.nombre}» no conoce a los peces: el conteo podría ser erróneo", NARANJA))
         if self.a.fuente == "camara" and self.cfg.camara.automatica:
-            avisos.append(("Exposición automática: se fija en el primer paso de «Calibrar»", NARANJA))
+            avisos.append(("La luz de la cámara no está fijada: pulse «Calibrar» en el inicio", NARANJA))
         sin = f.sin_imagen_s if f.en_vivo and not f.fin else 0.0
         self._vigilar_imagen(sin)
         if sin > SIN_IMAGEN_S:
@@ -673,7 +901,8 @@ class App:
         elif f.fin and not f.en_vivo:
             avisos.append(("Fin del video", NARANJA))
         if f.perdidos:
-            avisos.append((f"Se perdieron {f.perdidos} cuadros: el proceso no alcanza a la cámara", ROJO))
+            avisos.append((f"El equipo no alcanzó a mirar {f.perdidos} imágenes: si sigue pasando, avise al técnico",
+                           ROJO))
         if self.mensaje and time.monotonic() > self.mensaje_hasta:
             self.mensaje = None
         nit = None
@@ -706,10 +935,16 @@ class App:
             hay_fondo=bool(self.contador is not None and self.contador.fondo_completo is not None)
             or rv.ruta_fondo(self.cfg.datos).exists(),
             aprender=self._estado_aprender(), calibrado=calibrado, calibracion_fecha=self._fecha_calibracion(),
+            equipo_calibrado=self._equipo_calibrado(), aprendido_fecha=self._fecha(self.p.aprendido),
+            perfil_borrador_nombre=self._nombre_perfil(self.perfil_borrador),
+            perfiles=self._info_perfiles(), perfil_sel=self.perfil_sel, perfil_pag=self.perfil_pag,
+            nombre_borrador=self.nombre_borrador, mayus=self.mayus, nombre_nuevo=self.nombre_nuevo,
+            pin_largo=len(self.pin_borrador),
+            sugerencias=self._sugerencias() if self.pantalla.vista == "renombrar" else [],
             ultima=self.ultima, revision=self.revisor.progreso if self.revisor else None,
             objetos=list(self.revision.objetos) if self.revision else [],
             luz=self.revision.luz if self.revision and self.revision.luz_cambio else None,
-            paso=self.paso, solo_fondo=self.solo_fondo, brillo=brillo,
+            paso=self.paso, solo_fondo=self.solo_fondo, solo_pez=self.solo_pez, brillo=brillo,
             camara_auto=self.a.fuente == "camara" and self.cfg.camara.automatica)
 
     def _brillo(self, cuadro) -> dict:
@@ -720,25 +955,38 @@ class App:
         return rv.evaluar_brillo(cuadro, self.p, self.fuente.meta if self.fuente else None,
                                  cam.exposicion_max if auto else None)
 
-    def _fecha_calibracion(self) -> str:
-        c = self.cfg.calibracion or {}
+    @staticmethod
+    def _fecha(iso: str | None) -> str:
         try:
-            return f"{datetime.fromisoformat(c['fecha']):%d/%m/%Y %H:%M}" + (
-                "" if c.get("perfil") == self.p.id else f" (perfil {c.get('perfil')})")
-        except (KeyError, TypeError, ValueError):
+            return f"{datetime.fromisoformat(iso):%d/%m/%Y %H:%M}"
+        except (TypeError, ValueError):
             return ""
+
+    def _fecha_calibracion(self) -> str:
+        """Fecha de la calibración del EQUIPO (vacía si nunca o si ya no vale)."""
+        return self._fecha((self.cfg.equipo or {}).get("fecha")) if self._equipo_calibrado() else ""
+
+    def _nombre_perfil(self, id_: str) -> str:
+        if id_ == self.p.id:
+            return self.p.nombre
+        try:
+            return self.almacen.cargar(id_).nombre
+        except (pf.PerfilInvalido, OSError, ValueError):
+            return id_
 
     def _estado_aprender(self) -> dict | None:
         ap = self.aprendizaje
         if ap is None:
             return None
         return dict(estado=ap.estado, segundos=ap.segundos, cuadros=ap.cuadros, detecciones=ap.detecciones,
-                    filas=list(ap.filas), avisos=list(ap.avisos), error=ap.error)
+                    filas=list(ap.filas), avisos=list(ap.avisos), error=ap.error, titulo_error=ap.titulo_error,
+                    avance=ap.avance)
 
     # ------------------------------------------------------------------ bucle
     def ejecutar(self) -> int:
         self._abrir_fuente()
-        estado = "calibrado" if self._calibrado() else "SIN CALIBRAR"
+        estado = ("calibrado" if self._equipo_calibrado() else "SIN CALIBRAR") + (
+            "" if self.p.aprendido else "; perfil sin aprender")
         print(f"Perfil: {self.p.nombre} [{self.p.estado}]; equipo {estado}. Datos en "
               f"{Path(self.cfg.datos).expanduser()}", flush=True)
         if self.a.comenzar or self.a.salir_al_terminar:
@@ -803,8 +1051,7 @@ def argumentos(argv=None) -> argparse.Namespace:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("fuente", nargs="?", default="camara",
                     help="'camara' (Raspberry Pi), un número de cámara USB o un archivo de video")
-    ap.add_argument("--pez", choices=[i for i, _ in pf.disponibles()],
-                    help="perfil de pez (por defecto, el último elegido en Ajustes)")
+    ap.add_argument("--pez", help="código del perfil de pez, p. ej. trucha o p001 (por defecto, el último elegido)")
     ap.add_argument("--fondo-s", type=float, default=3, help="segundos para estimar el fondo")
     ap.add_argument("--cola", type=int, default=60, help="cuadros que pueden esperar a ser procesados")
     ap.add_argument("--salida", choices=("ventana", "web", "ambas", "ninguna"), default="ventana")
@@ -829,7 +1076,7 @@ def main(argv=None) -> int:
         cfg.perfil = a.pez
     if a.datos:
         cfg.datos = a.datos
-    if cfg.perfil not in [i for i, _ in pf.disponibles()]:
+    if not Almacen(Path(cfg.datos).expanduser()).existe(cfg.perfil):
         cfg.perfil = aj.Configuracion().perfil
     # Si se corta el SSH (SIGHUP) o el sistema lo detiene (SIGTERM), cerrar igual que con Ctrl+C:
     # se guarda la sesión, se termina la grabación y la pantalla queda en negro.

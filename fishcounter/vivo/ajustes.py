@@ -90,6 +90,9 @@ def _camara(d: dict) -> AjustesCamara:
     return AjustesCamara(**cam)
 
 
+PIN_FABRICA = "2468"                          # PIN de fábrica de la configuración avanzada
+
+
 @dataclass
 class Configuracion:
     perfil: str = "trucha"
@@ -99,14 +102,23 @@ class Configuracion:
     # «Contar igual» con otra luz). Apagado: la zona sólo cambia cuando alguien la confirma en «Calibrar»
     # (allí se detecta siempre) o la ajusta en la configuración avanzada.
     roi_auto: bool = False
-    calibracion: dict | None = None     # última calibración: {perfil, fecha, camara=huella}; None = nunca
+    # Calibración del EQUIPO (luz, fondo y zona; la del pez va en su perfil, «aprendido»):
+    # {fecha, camara=huella}; None = nunca
+    equipo: dict | None = None
+    # PIN de la configuración avanzada (para que el cliente no entre sin querer); "" = sin PIN
+    pin: str = PIN_FABRICA
 
 
 def cargar(ruta: Path = RUTA) -> Configuracion:
     """La configuración guardada; si no hay o está dañada, la de fábrica."""
     try:
         d = json.loads(Path(ruta).read_text(encoding="utf-8"))
-        cfg = Configuracion(**{k: v for k, v in d.items() if k in ("perfil", "datos", "roi_auto", "calibracion")})
+        cfg = Configuracion(**{k: v for k, v in d.items() if k in ("perfil", "datos", "roi_auto", "equipo")})
+        if isinstance(d.get("pin"), str) and d["pin"].isdigit() or d.get("pin") == "":
+            cfg.pin = d["pin"]
+        if cfg.equipo is None and d.get("calibracion"):   # versión anterior: una sola calibración
+            c = d["calibracion"]
+            cfg.equipo = {k: c[k] for k in ("fecha", "camara") if k in c}
         cfg.camara = _camara(d.get("camara", {}))
         return cfg
     except (OSError, ValueError, TypeError):

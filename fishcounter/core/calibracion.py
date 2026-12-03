@@ -9,7 +9,11 @@ MIN_PARES, MIN_TERNAS = 150, 40
 
 
 class DatosInsuficientes(ValueError):
-    pass
+    """Faltan peces para calibrar. ``pares`` y ``ternas``: cuántos había (None si no se sabe)."""
+
+    def __init__(self, mensaje: str = "", pares: int | None = None, ternas: int | None = None):
+        super().__init__(mensaje)
+        self.pares, self.ternas = pares, ternas
 
 
 def _siguiente(c, k, i, ventana=110, aislado=160):
@@ -47,7 +51,7 @@ def ajustar(pares, ternas, borde=4.0) -> dict:
     """Valores de los parámetros de movimiento del perfil."""
     if len(pares) < MIN_PARES or len(ternas) < MIN_TERNAS:
         raise DatosInsuficientes(f"Hay {len(pares)} pares y {len(ternas)} ternas de peces aislados; se "
-                                 f"necesitan al menos {MIN_PARES} y {MIN_TERNAS}.")
+                                 f"necesitan al menos {MIN_PARES} y {MIN_TERNAS}.", len(pares), len(ternas))
     P = [(a, b) for a, b in pares if centro(a)[0] < 560]          # evita censura por salida
     dx = np.array([desplazamiento(a, b, borde)[0] for a, b in P])
     c = np.array([centro(a) for a, _ in P])

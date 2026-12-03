@@ -172,6 +172,7 @@ class Perfil:
     valores: dict = field(repr=False)
     nota: str = ""
     canal: str = ""                     # canal (geometría y ROI) con el que se cargó
+    aprendido: str = ""                 # fecha ISO en que se aprendió en vivo («Aprender los peces»); "" = nunca
 
     def __getattr__(self, clave):
         if clave.startswith("__") or clave == "valores":
@@ -273,10 +274,21 @@ def cargar(id_: str, carpeta: Path = CARPETA, canal: str | None = None) -> Perfi
     ruta_canal = carpeta / f"canal_{canal}.json"
     if not ruta_canal.exists():
         raise PerfilInvalido(f"No existe el canal «{canal}»")
-    v = {**_leer(ruta_canal)["valores"], **pez["valores"]}
+    return armar(pez, _leer(ruta_canal), canal)
+
+
+def armar(pez: dict, canal_d: dict, canal: str) -> Perfil:
+    """El perfil que resulta de un JSON de pez sobre un JSON de canal (los valores del pez mandan)."""
+    v = {**canal_d["valores"], **pez["valores"]}
     v = {p.clave: p.tipo(v[p.clave]) for p in PARAMETROS if p.clave in v}
     validar(v)
-    return Perfil(pez["id"], pez["nombre"], pez["estado"], v, pez.get("nota", ""), canal)
+    return Perfil(pez["id"], pez["nombre"], pez["estado"], v, pez.get("nota", ""), canal, pez.get("aprendido", ""))
+
+
+def valores_de_pez(p: Perfil, base_canal: dict) -> dict:
+    """Lo que se guarda en el JSON de un pez: sus parámetros y los del canal que difieran del canal común."""
+    return {q.clave: p.valores[q.clave] for q in PARAMETROS
+            if q.ambito == PEZ or p.valores[q.clave] != base_canal.get(q.clave)}
 
 
 ROI = ("roi_x0", "roi_y0", "roi_der", "roi_inf")
@@ -330,8 +342,7 @@ def guardar_como(p: Perfil, id_: str, nombre: str, canal: str = "fcdatazju", car
         raise PerfilInvalido(f"Ya existe un perfil «{id_}»")
     base = _leer(carpeta / f"canal_{canal}.json")["valores"]
     # Los valores del canal que se hayan editado se guardan con el pez para no tocar el canal común
-    v = {q.clave: p.valores[q.clave] for q in PARAMETROS
-         if q.ambito == PEZ or p.valores[q.clave] != base.get(q.clave)}
+    v = valores_de_pez(p, base)
     d = dict(version_esquema=VERSION_ESQUEMA, tipo=PEZ, id=id_, nombre=nombre, canal=canal,
              estado=estado, nota=nota, orden=90, valores=v)
     with open(ruta, "w", encoding="utf8") as fh:

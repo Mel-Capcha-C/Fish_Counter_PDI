@@ -46,9 +46,12 @@ COLOR_ESTADO = {"calibrado": VERDE, "parcial": NARANJA}          # el resto, ROJ
 # Teclas: misma acción que el botón (sólo vale la de un botón de la vista actual)
 TECLAS = {"i": "comenzar", "k": "calibrar", "v": "avanzada", "t": "detener", "g": "grabar", "n": "sesion",
           "f": "fondo", "c": "camara", "r": "roi", "q": "salir", "a": "aplicar", "x": "fijar", "d": "detectar",
-          "e": "revisar", "\r": "continuar", "\x1b": "cancelar"}
+          "e": "revisar", "p": "perfiles", "\r": "continuar", "\x1b": "cancelar"}
 PASOS = ("Luz", "Fondo", "Zona", "Peces")                 # pasos del tutorial «Calibrar»
-VISTAS_COMPLETAS = ("inicio", "revisando")
+VISTAS_COMPLETAS = ("inicio", "revisando", "perfiles", "renombrar", "pin")
+# Teclado en pantalla («Renombrar»): filas de letras; abajo, Mayús, Espacio, Borrar y Limpiar
+FILAS_TECLADO = ("1234567890-", "qwertyuiop", "asdfghjklñ", "zxcvbnmáéíóú")
+FILAS_PERFILES = 6                                         # perfiles por página en «Perfiles de pez»
 
 _FUENTES = [Path("/usr/share/fonts/truetype/dejavu"), Path("C:/Windows/Fonts")]
 _ARCHIVOS = {False: ("DejaVuSans.ttf", "segoeui.ttf"), True: ("DejaVuSans-Bold.ttf", "segoeuib.ttf")}
@@ -202,14 +205,26 @@ class Estado:
     hay_fondo: bool = False                   # ya hay fondo con el que detectar la ROI
     sin_imagen: bool = False                  # la cámara dejó de enviar cuadros: la imagen está congelada
     aprender: dict | None = None              # «Aprender los peces»: estado, segundos, cuadros, resultado
-    calibrado: bool = False                   # hay una calibración completa para este perfil
-    calibracion_fecha: str = ""               # «dd/mm/aaaa HH:MM» de la última calibración
+    calibrado: bool = False                   # listo para contar: equipo calibrado y perfil aprendido
+    calibracion_fecha: str = ""               # «dd/mm/aaaa HH:MM» de la calibración del equipo ("" = no vale)
+    equipo_calibrado: bool = False            # luz, fondo y zona calibrados (aunque el perfil no esté aprendido)
+    aprendido_fecha: str = ""                 # cuándo aprendió los peces el perfil en uso ("" = nunca)
+    perfil_borrador_nombre: str = ""          # nombre del perfil elegido en los ajustes
+    perfiles: list = field(default_factory=list)  # «Perfiles de pez»: {id, nombre, fabrica, aprendido, en_uso}
+    perfil_sel: str = ""                      # el perfil seleccionado en esa pantalla
+    perfil_pag: int = 0                       # página de la lista
+    nombre_borrador: str = ""                 # «Renombrar»: lo escrito
+    mayus: bool = False                       # la próxima letra va en mayúscula
+    nombre_nuevo: bool = False                # se pone nombre a un perfil recién creado
+    sugerencias: list = field(default_factory=list)   # nombres sugeridos (por talla)
+    pin_largo: int = 0                        # cifras del PIN escritas (se muestran como puntos)
     ultima: tuple | None = None               # (fecha, total) del último conteo terminado
     revision: float | None = None             # progreso 0-1 de la revisión del canal antes de contar
     objetos: list = field(default_factory=list)  # objetos quietos encontrados (cuadro completo)
     luz: float | None = None                  # cambio relativo de la luz, si se avisa
     paso: int | None = None                   # paso del tutorial «Calibrar» (0-3)
     solo_fondo: bool = False                  # el tutorial sólo para volver a estimar el fondo
+    solo_pez: bool = False                    # sólo «Aprender los peces» (el equipo ya estaba calibrado)
     camara_auto: bool = False                 # la exposición todavía es automática (se fija en el paso 1)
     brillo: dict | None = None                # paso 1: {estado, texto, nivel} (revision.evaluar_brillo)
 
@@ -285,6 +300,19 @@ class Pantalla:
             if k in ("s", "S", "\r", "\n"):
                 return self.dialogo[1]
             return self.dialogo[3] if k in ("n", "N") else "cancelar" if k == "\x1b" else ""
+        if self.vista == "pin" and k:         # el teclado escribe el PIN
+            return {"\x1b": "cancelar", "\r": "entrar_pin", "\n": "entrar_pin", "\b": "borrar", "\x7f": "borrar"
+                    }.get(k, f"d:{k}" if k.isdigit() and len(k) == 1 else "")
+        if self.vista == "renombrar" and k:   # el teclado escribe el nombre
+            if k == "\x1b":
+                return "cancelar"
+            if k in ("\r", "\n"):
+                return "guardar_nombre"
+            if k in ("\b", "\x7f"):
+                return "borrar"
+            if k == " ":
+                return "espacio"
+            return f"k:{k}" if len(k) == 1 and k.isprintable() else ""
         a = TECLAS.get(k.lower(), "") if k else ""
         return a if a in ("cancelar", "continuar") or any(b.accion == a and b.estilo != "tenue"
                                                           for b in self.botones) else ""
@@ -322,10 +350,11 @@ class Pantalla:
         b = Boton(accion, int(x), int(y), int(w), int(h), texto, estilo)
         self.botones.append(b)
         relleno, borde, color = {"principal": (PRINCIPAL, ACENTO, TEXTO), "peligro": (PELIGRO, ROJO, TEXTO),
+                                 "crear": (_bgr("#173a2f"), VERDE, TEXTO),
                                  "grabando": (ROJO, ROJO, TEXTO), "tenue": (FONDO, BORDE, BORDE)
                                  }.get(estilo, (PANEL, BORDE, TEXTO))
         self._caja(im, b.x, b.y, b.w, b.h, relleno, borde, 6)
-        negrita = estilo in ("principal", "peligro", "grabando")
+        negrita = estilo in ("principal", "peligro", "grabando", "crear")
         self._t(im, texto, b.x + b.w // 2, b.y + b.h // 2, px, color, negrita, "centro")
 
     def _barra_progreso(self, im, x, y, w, h, frac, color=BARRA_PROG):
@@ -367,14 +396,14 @@ class Pantalla:
         ap = e.aprender or {}
         if self.vista == "camara":
             b, mt = e.borrador, e.meta or {}
-            clave_panel = ("camara", repr(vars(b)), e.perfil_borrador, mt.get("ExposureTime"),
+            clave_panel = ("camara", repr(vars(b)), e.perfil_borrador, e.perfil_borrador_nombre, mt.get("ExposureTime"),
                            round(mt.get("AnalogueGain") or 0, 1), int(ahora * 4) if e.nitidez is not None else 0)
         elif self.vista == "roi":
             clave_panel = ("roi", e.giro, repr(e.roi_borrador), e.roi_paso, e.roi_auto, repr(e.roi_detectada), e.hay_fondo,
                            e.roi_tutorial, e.teclado)
         elif self.vista == "calibrar":
             br = e.brillo or {}
-            clave_panel = ("calibrar", e.paso, e.solo_fondo, e.camara_auto, e.fuente,
+            clave_panel = ("calibrar", e.paso, e.solo_fondo, e.solo_pez, e.camara_auto, e.fuente,
                            None if e.estimando_fondo is None else int(e.estimando_fondo * 20),
                            br.get("estado"), (br.get("nivel") or 0) // 8, repr(e.roi_borrador), repr(e.roi_detectada),
                            ap.get("estado"), int(ap.get("segundos", 0)), ap.get("cuadros", 0) // 15,
@@ -384,13 +413,15 @@ class Pantalla:
         elif self.vista == "avanzada":
             clave_panel = ("avanzada", e.teclado)
         else:
-            clave_panel = ("contando", e.total, e.confirmados, e.recuperados, e.pendientes, e.grabando,
-                           int(e.grabacion_s), e.teclado)
+            clave_panel = ("contando", e.total, e.grabando, int(e.grabacion_s), e.sesion_inicio, int(e.sesion_s),
+                           e.estimando_fondo is not None, e.teclado)
         barra = ("barra", (0, 0, W, B), (datetime.now().strftime("%H:%M:%S"), getattr(p, "nombre", None),
                                          getattr(p, "estado", None), e.calibrado, tutorial, e.grabando,
                                          int(e.grabacion_s * 2)), self._barra)
         if completa:
             clave_inicio = (self.vista, getattr(p, "nombre", None), e.calibrado, e.calibracion_fecha, e.ultima,
+                            e.equipo_calibrado, e.aprendido_fecha, repr(e.perfiles), e.perfil_sel, e.perfil_pag,
+                            e.nombre_borrador, e.mayus, e.nombre_nuevo, tuple(e.sugerencias), e.pin_largo,
                             e.mensaje, tuple(e.avisos), e.sin_imagen,
                             None if e.revision is None else int(e.revision * 25), e.teclado)
             zonas = (barra, ("inicio", (0, B, W, H), clave_inicio, self._inicio))
@@ -488,7 +519,9 @@ class Pantalla:
         wi, h = round(ancho * esc), round(alto * esc)
         x0 = (vw - wi) // 2
         if wi < vw or h < vh:
-            im[y0:y0 + vh, :vw] = 0
+            # Lo que la imagen no cubre lleva el color de la interfaz, no negro: en el tutorial la zona es
+            # más alta y una imagen horizontal deja libre una franja debajo, que parecía un recuadro vacío
+            im[y0:y0 + vh, :vw] = FONDO
         # INTER_LINEAR: 4 veces más rápido que INTER_AREA en la Pi (pantalla de 1280x720, imagen a 853x480).
         # Con giro: primero se achica y después se gira de vuelta (girar la imagen chica cuesta menos)
         tam = (h, wi) if giro else (wi, h)
@@ -547,7 +580,7 @@ class Pantalla:
             zona = im[y:y + hh, x:x + w]
             zona[:] = (zona * .3 + np.array(PANEL) * .7).astype(np.uint8)
             self._caja(im, x, y, w, hh, None, NARANJA, 8)
-            self._t(im, "Estimando el fondo", x + w // 2, y + self._p(34), 26, NARANJA, True, "centro")
+            self._t(im, "Preparando…", x + w // 2, y + self._p(34), 26, NARANJA, True, "centro")
             self._t(im, "El canal debe estar vacío y con el agua corriendo", x + w // 2, y + self._p(68), 20,
                     TEXTO, False, "centro")
             self._barra_progreso(im, x + self._p(30), y + self._p(92), w - self._p(60), self._p(18),
@@ -573,6 +606,10 @@ class Pantalla:
         n_av = min(len(avisos), 2)
         alto_av, sep = self._p(40), self._p(8)
         alto_tarjeta = self.H - y0 - 2 * m - n_av * (alto_av + sep)
+        if self.vista == "contando":
+            self._tarjeta_conteo(im, e, m, y0 + m, self.vw - 2 * m, alto_tarjeta)
+            self._avisos_abajo(im, avisos, n_av, alto_av, sep)
+            return
         col = (self.vw - 4 * m) // 3
         m_ = e.meta or {}
         a = e.ajustes
@@ -589,10 +626,8 @@ class Pantalla:
         else:
             cam.append(("Fuente", e.fuente, TEXTO))
         temp_color = ROJO if (e.temperatura or 0) >= 80 else NARANJA if (e.temperatura or 0) >= 70 else TEXTO
-        proc = [("Tiempo por cuadro", f"{e.ms:.1f} ms" if e.ms is not None else "—", TEXTO),
-                ("Pantalla", f"{e.pantalla_fps:.0f} fps" if e.pantalla_fps else "—", TEXTO),
-                ("Cola · perdidos", f"{e.cola} · {e.perdidos}",
-                 ROJO if e.perdidos else NARANJA if e.cola > 10 else TEXTO)]
+        # (Fuera de «Contando»: en la configuración avanzada, los ajustes y la zona, para el técnico)
+        proc = [("Pantalla", f"{e.pantalla_fps:.0f} fps" if e.pantalla_fps else "—", TEXTO)]
         if e.temperatura is not None:
             proc.append(("Temperatura", f"{e.temperatura:.0f} °C", temp_color))
         elif e.memoria_mb is not None:
@@ -618,6 +653,25 @@ class Pantalla:
             paso = min(self._p(34), (alto_tarjeta - self._p(56)) // max(1, len(filas)))
             for j, (n, v, c) in enumerate(filas[:max(1, (alto_tarjeta - self._p(40)) // max(paso, 1))]):
                 self._fila(im, x + self._p(18), y + self._p(64) + j * paso, col - self._p(36), n, v, c)
+        self._avisos_abajo(im, avisos, n_av, alto_av, sep)
+
+    def _tarjeta_conteo(self, im, e: Estado, x, y, w, h):
+        """Bajo el video mientras se cuenta: perfil, grabación y disco, sin datos técnicos."""
+        self._caja(im, x, y, w, h)
+        filas = [("Perfil de pez", getattr(e.perfil, "nombre", "—"), TEXTO)]
+        if e.grabando:
+            filas.append(("Grabando video", f"{_hms(e.grabacion_s)}  ·  {tamano(e.grabacion_mb)}", ROJO))
+        if e.disco_gb is not None:
+            filas.append(("Espacio libre", f"{e.disco_gb:.0f} GB", ROJO if e.disco_gb < 5 else TEXTO))
+        tx, tw = x + self._p(24), w - self._p(48)
+        paso = min(self._p(40), (h - self._p(24)) // max(1, len(filas)))
+        for j, (n, v, c) in enumerate(filas):
+            yy = y + self._p(32) + j * paso
+            self._t(im, n, tx, yy, 20, TENUE)
+            self._t(im, self._ajustar(v, 20, tw // 2), tx + tw, yy, 20, c, False, "der")
+
+    def _avisos_abajo(self, im, avisos, n_av, alto_av, sep):
+        m = self._p(16)
         y = self.H - m - n_av * (alto_av + sep) + sep
         for t, color in avisos[:2]:
             self._caja(im, m, y, self.vw - 2 * m, alto_av, AVISO if color != VERDE else _bgr("#173a2f"), color, 6)
@@ -638,14 +692,12 @@ class Pantalla:
         n = str(e.total)
         px = 190 if len(n) <= 3 else 150 if len(n) <= 4 else 118
         self._t(im, n, cx, y + self._p(160), px, VERDE, True, "centro")
-        cw = (w - 4 * m) // 3
-        for i, (nombre, v, c) in enumerate((("Confirmados", e.confirmados, TEXTO), ("Recuperados", e.recuperados, AZUL),
-                                            ("Por decidir", e.pendientes, TENUE))):
-            xx = x + m + i * (cw + m)
-            yy = y + self._p(270)
-            self._caja(im, xx, yy, cw, self._p(84), FONDO, BORDE, 6)
-            self._t(im, str(v), xx + cw // 2, yy + self._p(32), 30, c, True, "centro")
-            self._t(im, nombre, xx + cw // 2, yy + self._p(64), 16, TENUE, False, "centro")
+        if e.sesion_inicio:
+            self._t(im, f"desde las {e.sesion_inicio:%H:%M}  ·  lleva {_hms(e.sesion_s)}", cx, y + self._p(300), 22,
+                    TEXTO, False, "centro")
+        if e.estimando_fondo is not None:
+            self._t(im, "Preparando: deje el canal vacío unos segundos", cx, y + self._p(338), 18, NARANJA, False,
+                    "centro")
         # Botones: sólo lo que se usa mientras se cuenta
         bh, paso = self._p(84), self._p(100)
         by = y + alto + self._p(24)
@@ -653,10 +705,10 @@ class Pantalla:
             self._boton(im, "grabar", x, by, w, bh, f"■  Detener grabación   {_hms(e.grabacion_s)}", "grabando", 26)
         else:
             self._boton(im, "grabar", x, by, w, bh, "●  Grabar video", "normal", 26)
-        self._boton(im, "sesion", x, by + paso, w, bh, "Resetear conteo", px=26)
+        self._boton(im, "sesion", x, by + paso, w, bh, "Poner en cero", px=26)
         self._boton(im, "detener", x, by + 2 * paso, w, bh, "■  Detener conteo", "peligro", 26)
         if e.teclado:
-            self._t(im, "Teclas:  g grabar · n resetear · t detener", cx, self.H - self._p(20), 16, TENUE, False,
+            self._t(im, "Teclas:  g grabar · n poner en cero · t detener", cx, self.H - self._p(20), 16, TENUE, False,
                     "centro")
 
     # ------------------------------------------------------------------ inicio (sin video)
@@ -667,11 +719,19 @@ class Pantalla:
         y = self.barra + self._p(36)
         if self.vista == "revisando":
             return self._revisando(im, e, x, y, cw)
+        if self.vista == "perfiles":
+            return self._perfiles(im, e)
+        if self.vista == "renombrar":
+            return self._renombrar(im, e)
+        if self.vista == "pin":
+            return self._pin(im, e)
         # Estado del equipo
         if e.sin_imagen:
             titulo, color = "Sin imagen de la cámara", ROJO
         elif e.calibrado:
             titulo, color = "Listo para contar", VERDE
+        elif e.equipo_calibrado:
+            titulo, color = "Falta aprender los peces", NARANJA
         else:
             titulo, color = "Falta calibrar", NARANJA
         alto = self._p(250)
@@ -679,8 +739,10 @@ class Pantalla:
         cv2.circle(im, (x + self._p(46), y + self._p(56)), self._p(14), color, -1, cv2.LINE_AA)
         self._t(im, titulo, x + self._p(76), y + self._p(56), 40, color, True)
         f = e.ultima
-        filas = [("Perfil de pez", getattr(e.perfil, "nombre", "—"), TEXTO),
-                 ("Última calibración", e.calibracion_fecha or "nunca: pulse «Calibrar» antes de contar",
+        pez = getattr(e.perfil, "nombre", "—")
+        filas = [("Perfil de pez", f"{pez}  ·  " + (f"aprendido el {e.aprendido_fecha[:10]}" if e.aprendido_fecha
+                                                   else "sin aprender"), TEXTO if e.aprendido_fecha else NARANJA),
+                 ("Calibración del equipo", e.calibracion_fecha or "nunca: pulse «Calibrar» antes de contar",
                   TEXTO if e.calibracion_fecha else NARANJA),
                  ("Último conteo", f"{f[1]} peces  ·  {f[0]:%d/%m %H:%M}" if f else "—", TEXTO)]
         for j, (n, v, c) in enumerate(filas):
@@ -692,11 +754,12 @@ class Pantalla:
         bh, mitad = self._p(170), (cw - 2 * m) // 2
         self._boton(im, "comenzar", x, yb, mitad, bh, "▶  Comenzar conteo", "principal", 36)
         self._boton(im, "calibrar", x + cw - mitad, yb, mitad, bh, "Calibrar", "normal", 36)
-        # Los dos pequeños
+        # Los tres pequeños
         yp = yb + bh + self._p(24)
-        ph = self._p(76)
-        self._boton(im, "avanzada", x, yp, mitad, ph, "Configuración avanzada", px=22)
-        self._boton(im, "apagar", x + cw - mitad, yp, mitad, ph, "Apagar", "peligro", 22)
+        ph, tercio = self._p(76), (cw - 2 * m) // 3
+        self._boton(im, "perfiles", x, yp, tercio, ph, "Perfiles de pez", px=22)
+        self._boton(im, "avanzada", x + tercio + m, yp, tercio, ph, "Configuración avanzada", px=22)
+        self._boton(im, "apagar", x + cw - tercio, yp, tercio, ph, "Apagar", "peligro", 22)
         # Mensaje o aviso
         avisos = ([e.mensaje] if e.mensaje else []) + [a for a in e.avisos if a[1] == ROJO]
         ya = yp + ph + self._p(30)
@@ -707,8 +770,200 @@ class Pantalla:
             self._t(im, self._ajustar(t, 20, cw - self._p(40)), x + self._p(20), ya + self._p(24), 20, TEXTO)
             ya += self._p(58)
         if e.teclado:
-            self._t(im, "Teclas:  i comenzar · k calibrar · v configuración avanzada", cx, self.H - self._p(20), 16,
-                    TENUE, False, "centro")
+            self._t(im, "Teclas:  i comenzar · k calibrar · p perfiles · v configuración avanzada", cx,
+                    self.H - self._p(20), 16, TENUE, False, "centro")
+
+    # ------------------------------------------------------------------ perfiles de pez
+    def _perfiles(self, im, e: Estado):
+        """Lista de perfiles (izquierda) y lo que se puede hacer con el elegido (derecha)."""
+        m = self._p(16)
+        cw = min(self.W - 2 * m, self._p(1600))
+        x = (self.W - cw) // 2
+        y = self.barra + self._p(24)
+        self._t(im, "Perfiles de pez", x, y + self._p(24), 34, TEXTO, True)
+        self._t(im, "Cada perfil guarda cómo son los peces que se cuentan (tamaño y velocidad). La luz y la zona"
+                " del canal se calibran una vez y valen para todos.", x, y + self._p(70), 19, TENUE)
+        y += self._p(110)
+        lw = round(cw * .58)
+        fh, sep = self._p(86), self._p(10)
+        L = e.perfiles
+        paginas = max(1, -(-len(L) // FILAS_PERFILES))
+        pag = min(max(e.perfil_pag, 0), paginas - 1)
+        filas = L[pag * FILAS_PERFILES:(pag + 1) * FILAS_PERFILES]
+        # «Crear nuevo perfil de pez»: debajo de la lista, resaltado
+        self._boton(im, "crear", x, y + len(filas) * (fh + sep), lw, self._p(76), "+  Crear nuevo perfil de pez",
+                    "crear", 24)
+        for j, d in enumerate(filas):
+            yy = y + j * (fh + sep)
+            sel = d["id"] == e.perfil_sel
+            self._boton(im, f"sel:{d['id']}", x, yy, lw, fh, "", "principal" if sel else "normal")
+            self._t(im, self._ajustar(d["nombre"], 24, lw - self._p(200)), x + self._p(24), yy + self._p(30),
+                    24, TEXTO, True)
+            tipo = "De fábrica" if d["fabrica"] else "Creado aquí"
+            estado = (f"aprendido el {d['aprendido']}" if d["aprendido"] else
+                      "valores de fábrica" if d["fabrica"] else "sin aprender")
+            self._t(im, f"{tipo}  ·  ", x + self._p(24), yy + self._p(62), 18, TENUE)
+            self._t(im, estado, x + self._p(24) + self.letras.ancho(f"{tipo}  ·  ", 18 * self.s), yy + self._p(62),
+                    18, VERDE if d["aprendido"] else TENUE if d["fabrica"] else NARANJA)
+            if d["en_uso"]:
+                cw_ = self._p(120)
+                cx_ = x + lw - cw_ - self._p(20)
+                self._caja(im, cx_, yy + (fh - self._p(36)) // 2, cw_, self._p(36), _bgr("#173a2f"), VERDE, 18)
+                self._t(im, "EN USO", cx_ + cw_ // 2, yy + fh // 2, 16, VERDE, True, "centro")
+        if paginas > 1:
+            yb = y + FILAS_PERFILES * (fh + sep) + self._p(92)
+            bw = self._p(200)
+            self._boton(im, "pag-", x, yb, bw, self._p(56), "Anterior", "normal" if pag > 0 else "tenue", 20)
+            self._boton(im, "pag+", x + lw - bw, yb, bw, self._p(56), "Siguiente",
+                        "normal" if pag < paginas - 1 else "tenue", 20)
+            self._t(im, f"página {pag + 1} de {paginas}", x + lw // 2, yb + self._p(28), 18, TENUE, False, "centro")
+        # Lo que se puede hacer con el elegido
+        d = next((d for d in L if d["id"] == e.perfil_sel), None)
+        rx, rw = x + lw + self._p(24), cw - lw - self._p(24)
+        alto = self.H - y - self._p(140)
+        self._caja(im, rx, y, rw, alto)
+        if d is not None:
+            tx, tw = rx + self._p(24), rw - self._p(48)
+            yy = y + self._p(40)
+            for linea in self._lineas(d["nombre"], 26, tw, True)[:2]:
+                self._t(im, linea, tx, yy, 26, TEXTO, True)
+                yy += self._p(36)
+            yy = self._texto(im, ("De fábrica: no se cambia ni se elimina. Al aprender los peces se guarda una "
+                                  "copia suya con lo aprendido.") if d["fabrica"] else
+                             (f"Creado aquí. Aprendió los peces el {d['aprendido']}." if d["aprendido"]
+                              else "Creado aquí. Todavía no aprendió los peces."), tx, yy + self._p(4), tw, 18,
+                             TENUE, 28)
+            botones = [
+                ("usar", "En uso" if d["en_uso"] else "Usar este perfil", "tenue" if d["en_uso"] else "principal"),
+                ("aprender", "Aprender los peces", "normal"),
+                ("copiar", "Crear una copia", "normal"),
+                ("renombrar", "Cambiar el nombre", "tenue" if d["fabrica"] else "normal"),
+                ("eliminar", "Eliminar", "tenue" if d["fabrica"] or d["en_uso"] else "peligro"),
+            ]
+            bh, gap = self._p(64), self._p(12)
+            yb = y + alto - len(botones) * bh - (len(botones) - 1) * gap - self._p(24)
+            for i, (acc, txt, estilo) in enumerate(botones):
+                self._boton(im, acc, tx, yb + i * (bh + gap), tw, bh, txt, estilo, 21)
+            motivo = ("Los de fábrica no se renombran ni se eliminan" if d["fabrica"] else
+                      "Está en uso: elija otro antes de eliminarlo" if d["en_uso"] else "")
+            if motivo:
+                self._t(im, motivo, tx + tw // 2, yb - self._p(22), 16, TENUE, False, "centro")
+        bw = self._p(360)
+        self._boton(im, "cancelar", x + cw - bw, self.H - self._p(104), bw, self._p(76), "Volver al inicio",
+                    "normal", 24)
+        self._mensaje_abajo(im, e, x, cw - bw - m)
+
+    def _mensaje_abajo(self, im, e: Estado, x, w):
+        """El último aviso (verde si salió bien), abajo a la izquierda."""
+        if e.mensaje:
+            t, c = e.mensaje
+            bien = tuple(c) == tuple(VERDE)
+            self._caja(im, x, self.H - self._p(98), w, self._p(64), _bgr("#173a2f") if bien else AVISO, c, 6)
+            self._t(im, self._ajustar(t, 19, w - self._p(40)), x + self._p(20), self.H - self._p(66), 19, TEXTO)
+
+    # ------------------------------------------------------------------ PIN de la configuración avanzada
+    def _pin(self, im, e: Estado):
+        cx = self.W // 2
+        y = self.barra + self._p(60)
+        self._t(im, "Configuración avanzada", cx, y + self._p(24), 34, TEXTO, True, "centro")
+        self._t(im, "Es para el técnico. Para contar no hace falta entrar aquí.", cx, y + self._p(72), 20, TENUE,
+                False, "centro")
+        # Los puntos del PIN
+        y += self._p(110)
+        fw, fh = self._p(420), self._p(80)
+        self._caja(im, cx - fw // 2, y, fw, fh, FONDO, ACENTO, 8)
+        if e.pin_largo:
+            sep = self._p(40)
+            x0 = cx - (e.pin_largo - 1) * sep // 2
+            for i in range(e.pin_largo):
+                cv2.circle(im, (x0 + i * sep, y + fh // 2), self._p(10), TEXTO, -1, cv2.LINE_AA)
+        else:
+            self._t(im, "Escriba el PIN", cx, y + fh // 2, 24, BORDE, False, "centro")
+        # Teclado numérico
+        y += fh + self._p(30)
+        kw, kh, g = self._p(132), self._p(96), self._p(12)
+        x0 = cx - (3 * kw + 2 * g) // 2
+        filas = (("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9"), ("borrar", "0", "entrar_pin"))
+        for f, fila in enumerate(filas):
+            for c, t in enumerate(fila):
+                xx, yy = x0 + c * (kw + g), y + f * (kh + g)
+                if t == "borrar":
+                    self._boton(im, "borrar", xx, yy, kw, kh, "Borrar", "normal", 22)
+                elif t == "entrar_pin":
+                    self._boton(im, "entrar_pin", xx, yy, kw, kh, "Entrar", "principal" if e.pin_largo else "tenue",
+                                22)
+                else:
+                    self._boton(im, f"d:{t}", xx, yy, kw, kh, t, "normal", 34)
+        m = self._p(16)
+        cw = min(self.W - 2 * m, self._p(1600))
+        x = (self.W - cw) // 2
+        bw = self._p(360)
+        self._boton(im, "cancelar", x + cw - bw, self.H - self._p(104), bw, self._p(76), "Volver al inicio",
+                    "normal", 24)
+        self._mensaje_abajo(im, e, x, cw - bw - m)
+
+    # ------------------------------------------------------------------ renombrar (teclado en pantalla)
+    def _renombrar(self, im, e: Estado):
+        m = self._p(16)
+        cw = min(self.W - 2 * m, self._p(1600))
+        x = (self.W - cw) // 2
+        y = self.barra + self._p(24)
+        self._t(im, "Nombre del perfil nuevo" if e.nombre_nuevo else "Cambiar el nombre", x, y + self._p(24), 34,
+                TEXTO, True)
+        self._t(im, ("Parte de la trucha de fábrica y queda sin aprender. " if e.nombre_nuevo else "") +
+                "Use un nombre que diga para qué peces es, por ejemplo la talla. Se puede cambiar después.",
+                x, y + self._p(70), 19, TENUE)
+        # El nombre escrito, con el cursor
+        y += self._p(104)
+        ch = self._p(84)
+        self._caja(im, x, y, cw, ch, FONDO, ACENTO, 8)
+        n = e.nombre_borrador
+        if n:
+            self._t(im, n, x + self._p(28), y + ch // 2, 34, TEXTO, True)
+        else:
+            self._t(im, "(escriba el nombre)", x + self._p(44), y + ch // 2, 30, BORDE)   # a la derecha del cursor
+        xc = x + self._p(28) + (self.letras.ancho(n, 34 * self.s, True) if n else 0) + self._p(4)
+        cv2.line(im, (xc, y + self._p(18)), (xc, y + ch - self._p(18)), ACENTO, max(2, self._p(3)))
+        from .perfiles import LARGO_NOMBRE
+        self._t(im, f"{len(n)}/{LARGO_NOMBRE}", x + cw - self._p(24), y + ch // 2, 18, TENUE, False, "der")
+        # Nombres sugeridos
+        y += ch + self._p(20)
+        sh = self._p(60)
+        if e.sugerencias:
+            self._t(im, "Sugerencias:", x, y + sh // 2, 20, TENUE)
+            sx = x + self._p(160)
+            for i, sug in enumerate(e.sugerencias):
+                sw = self.letras.ancho(sug, 21 * self.s) + self._p(56)
+                self._boton(im, f"sug:{i}", sx, y, sw, sh, sug, "normal", 21)
+                sx += sw + self._p(14)
+        # Teclado
+        y += sh + self._p(24)
+        gap = self._p(10)
+        kw = (cw - 11 * gap) // 12
+        kh = self._p(84)
+        for f, fila in enumerate(FILAS_TECLADO):
+            fx = x + (cw - (len(fila) * kw + (len(fila) - 1) * gap)) // 2
+            for j, c in enumerate(fila):
+                self._boton(im, f"k:{c}", fx + j * (kw + gap), y + f * (kh + gap), kw, kh,
+                            c.upper() if e.mayus else c, "normal", 30)
+        yf = y + len(FILAS_TECLADO) * (kh + gap)
+        anchos = (("mayus", "Mayús", 2, "principal" if e.mayus else "normal"), ("espacio", "Espacio", 6, "normal"),
+                  ("borrar", "Borrar", 2, "normal"), ("limpiar", "Limpiar", 2, "normal"))
+        fx = x
+        for acc, txt, u, estilo in anchos:
+            w = u * kw + (u - 1) * gap
+            self._boton(im, acc, fx, yf, w, kh, txt, estilo, 24)
+            fx += w + gap
+        # Guardar y cancelar
+        bw, bh = self._p(300), self._p(76)
+        self._boton(im, "guardar_nombre", x + cw - 2 * bw - m, self.H - self._p(104), bw, bh, "Guardar",
+                    "principal" if n.strip() else "tenue", 24)
+        self._boton(im, "cancelar", x + cw - bw, self.H - self._p(104), bw, bh,
+                    "Cancelar", "normal", 24)
+        self._mensaje_abajo(im, e, x, cw - 2 * bw - 2 * m)
+        if e.teclado:
+            self._t(im, "También se puede escribir con un teclado: Enter guarda, Esc cancela.", x,
+                    self.H - self._p(14), 15, TENUE)
 
     def _revisando(self, im, e: Estado, x, y, cw):
         alto = self._p(330)
@@ -795,7 +1050,8 @@ class Pantalla:
         x, w = x0 + m, self.W - x0 - 2 * m
         y = self.barra + m
         if e.paso == 3:
-            return self._panel_aprender(im, e, "PASO 4 DE 4 · APRENDER LOS PECES")
+            return self._panel_aprender(im, e, "APRENDER LOS PECES" if e.solo_pez else
+                                        "PASO 4 DE 4 · APRENDER LOS PECES")
         tx, tw = x + self._p(20), w - self._p(40)
         alto = self.H - self._p(300) - y
         self._caja(im, x, y, w, alto)
@@ -826,9 +1082,6 @@ class Pantalla:
             n = len(self._lineas(mensaje, 19, tw - self._p(24), True))
             self._caja(im, tx - self._p(4), yy, tw + self._p(8), self._p(76 + 28 * n), FONDO, color, 8)
             self._t(im, "REVISIÓN DE LA IMAGEN", tx + self._p(12), yy + self._p(24), 15, ACENTO, True)
-            if b.get("nivel") is not None:
-                self._t(im, f"brillo {b['nivel']} de 255", tx + tw - self._p(12), yy + self._p(24), 15, TENUE,
-                        False, "der")
             self._texto(im, mensaje, tx + self._p(12), yy + self._p(60), tw - self._p(24), 19, color, 28, True)
         elif e.paso == 1:
             self._t(im, "Fondo del canal vacío", tx, yy, 28, TEXTO, True)
@@ -839,7 +1092,7 @@ class Pantalla:
                 yy = self._texto(im, s, tx, yy, tw) + self._p(6)
             if e.estimando_fondo is not None:
                 yy += self._p(14)
-                self._t(im, "Estimando el fondo… no toque nada", tx, yy, 20, NARANJA, True)
+                self._t(im, "Mirando el canal vacío… no toque nada", tx, yy, 20, NARANJA, True)
                 self._barra_progreso(im, tx, yy + self._p(22), tw, self._p(22), e.estimando_fondo, NARANJA)
             elif not e.solo_fondo:
                 self._texto(im, "Se guarda y se usa en cada conteo: no hará falta vaciar el canal al comenzar.",
@@ -853,8 +1106,8 @@ class Pantalla:
                       "•  No: pulse «Ajustar a mano» y mueva los bordes tocando la imagen o con − y +."):
                 yy = self._texto(im, s, tx, yy, tw) + self._p(6)
             d = e.roi_detectada
-            self._t(im, "Detectada automáticamente con el fondo" if d else
-                    "No se pudo detectar: se muestra la guardada", tx, yy + self._p(14), 17,
+            self._t(im, "Encontrada automáticamente" if d else
+                    "No se encontraron los bordes del canal: se muestra la zona anterior", tx, yy + self._p(14), 17,
                     VERDE if d else NARANJA)
         # Botones
         bh, paso = self._p(76), self._p(88)
@@ -911,7 +1164,8 @@ class Pantalla:
                                    "Revise el resultado y pulse «Guardar y usar». ¡Listo!")):
                 self._t(im, f"{i + 1}.", tx, yy, 19, ACENTO, True)
                 yy = self._texto(im, s, tx + self._p(30), yy, tw - self._p(30), 19, TEXTO, 28) + self._p(8)
-            self._texto(im, "Mientras más peces pasen, mejor aprende. Puede cancelar en cualquier momento.",
+            self._texto(im, "Mientras más peces pasen, mejor aprende. El equipo ya quedó calibrado: si hoy pasan "
+                        "pocos peces, puede cancelar y aprenderlos otro día.",
                         tx, yy + self._p(10), tw, 17, TENUE, 26)
             self._boton(im, "empezar", x, by, mitad, bh, "▶  Comenzar a aprender", "principal", 21)
             self._boton(im, "cancelar", x + w - mitad, by, mitad, bh, "Cancelar", px=24)
@@ -926,7 +1180,7 @@ class Pantalla:
             "calculando": ("Calculando…", "Espere unos segundos.", NARANJA),
             "listo": ("¡Terminado!", "Revise el resultado de abajo y pulse «Guardar y usar» para terminar la "
                                      "calibración.", VERDE),
-            "error": ("Falta algo", "Lea el mensaje de abajo.", ROJO),
+            "error": (ap.get("titulo_error") or "No se pudo terminar", "Lea el mensaje de abajo.", ROJO),
         }.get(estado, ("", "", TEXTO))
         self._t(im, encabezado, tx, y + self._p(80), 26, color, True)
         self._texto(im, texto, tx, y + self._p(122), tw, 19, TEXTO, 28)
@@ -942,9 +1196,11 @@ class Pantalla:
         if estado == "recolectando" and seg >= 20 and not ap.get("detecciones", 0):
             self._t(im, "Todavía no se ve ningún pez: suelte peces al canal.", tx, y2 + self._p(115), 18,
                     NARANJA, True)
-        else:
-            self._fila(im, tx, y2 + self._p(100), tw, "Cuadros", f"{ap.get('cuadros', 0)}")
-            self._fila(im, tx, y2 + self._p(130), tw, "Peces vistos", f"{ap.get('detecciones', 0)}")
+        elif estado == "error" and ap.get("avance") is not None:
+            self._t(im, "De los peces necesarios lleva:", tx, y2 + self._p(100), 18, TENUE)
+            self._barra_progreso(im, tx, y2 + self._p(116), tw, self._p(18), ap["avance"], NARANJA)
+        elif estado == "recolectando":
+            self._texto(im, "Siga soltando peces mientras corre el tiempo.", tx, y2 + self._p(100), tw, 18, TENUE)
         # Resultado
         y3 = y2 + alto2 + m
         alto3 = self.H - self._p(130) - y3
@@ -966,7 +1222,7 @@ class Pantalla:
             lineas = [l for a in ap.get("avisos", []) for l in self._lineas("⚠ " + a, 16, w - self._p(40))]
             for j, linea in enumerate(lineas[:6]):
                 self._t(im, linea, x + self._p(20), ya + self._p(26 * j), 16, NARANJA)
-            self._t(im, "Se guarda como un perfil NUEVO; el anterior no cambia.", x + w // 2,
+            self._t(im, "Se guarda en el perfil; lo anterior queda de respaldo.", x + w // 2,
                     y3 + alto3 - self._p(22), 16, TENUE, False, "centro")
         # Botones
         if estado == "listo":
@@ -994,7 +1250,8 @@ class Pantalla:
             ("Balance de blancos", "fijo" if a.balance else "auto", "bal", bool(a.balance)),
             ("Cuadros por segundo", f"{a.fps}", "fps", True),
             ("Sentido de los peces", nombre_sentido(e.perfil, a.invertido), "sen", True),
-            ("Perfil de pez", e.perfil_borrador, "per", True),
+            ("Perfil de pez", self._ajustar(e.perfil_borrador_nombre or e.perfil_borrador, 20, self._p(160)),
+             "per", True),
         ]
         alto_fila = self._p(66)
         alto = self._p(70) + len(filas) * alto_fila
@@ -1094,7 +1351,16 @@ class Pantalla:
         for j, linea in enumerate(lineas):
             self._t(im, linea, x + w // 2, y + self._p(70 + 44 * j), 30 if j == 0 else 22,
                     TEXTO if j == 0 else TENUE, j == 0, "centro")
-        bw, bh = self._p(350), self._p(76)
-        estilo = "peligro" if accion in ("salir_si", "apagar_si", "sesion_si") else "principal"
-        self._boton(im, accion, x + self._p(60), y + h - bh - self._p(36), bw, bh, si, estilo, 24)
-        self._boton(im, accion_no, x + w - bw - self._p(60), y + h - bh - self._p(36), bw, bh, no, px=24)
+        bh = self._p(76)
+        yb = y + h - bh - self._p(36)
+        estilo = "peligro" if accion in ("salir_si", "apagar_si", "sesion_si", "detener_si") else "principal"
+        if accion_no == "cancelar":
+            bw = self._p(350)
+            self._boton(im, accion, x + self._p(60), yb, bw, bh, si, estilo, 24)
+            self._boton(im, accion_no, x + w - bw - self._p(60), yb, bw, bh, no, px=24)
+        else:                                 # dos opciones distintas: además, «Volver» (no hacer nada)
+            m, g = self._p(40), self._p(20)
+            bw = (w - 2 * m - 2 * g) // 3
+            self._boton(im, accion, x + m, yb, bw, bh, si, estilo, 22)
+            self._boton(im, accion_no, x + m + bw + g, yb, bw, bh, no, px=22)
+            self._boton(im, "cancelar", x + m + 2 * (bw + g), yb, bw, bh, "Volver", px=22)

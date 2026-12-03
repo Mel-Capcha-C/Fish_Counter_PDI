@@ -111,12 +111,19 @@ Pantallas, de lo que usa el cliente a lo que usa el técnico:
 
 | Pantalla | Qué muestra | Botones (tecla) |
 |---|---|---|
-| **Inicio** | Sin video: «Listo para contar» / «Falta calibrar» / «Sin imagen», perfil, fecha de la última calibración y último conteo | **Comenzar conteo** (`i`), **Calibrar** (`k`), Configuración avanzada (`v`), Apagar |
+| **Inicio** | Sin video: «Listo para contar» / «Falta calibrar» / «Sin imagen», perfil, fecha de la última calibración y último conteo | **Comenzar conteo** (`i`), **Calibrar** (`k`), Perfiles de pez (`p`), Configuración avanzada (`v`, pide PIN), Apagar |
 | **Revisando el canal** | 2,5 s antes de contar, con el fondo guardado | Cancelar |
 | **Antes de contar** | Sólo si hay un **objeto quieto** (marcado en rojo) o la **luz cambió** más de un 15 % | Ya lo arreglé: revisar otra vez (`e`), Contar igual, Calibrar, Cancelar |
-| **Contando** | Video, conteo y estado | Grabar video (`g`), **Resetear conteo** (`n`, pide confirmar), Detener conteo (`t`) |
+| **Contando** | Video, conteo («desde las 10:15 · lleva 0:12:34») y, debajo, sólo perfil, grabación y espacio libre | Grabar video (`g`), **Poner en cero** (`n`, pide confirmar), Detener conteo (`t`, pide confirmar: «Sí, detener» / «Seguir contando») |
 | **Calibrar** | Tutorial de 4 pasos | Continuar (Enter), Cancelar (Esc) |
-| **Configuración avanzada** | Para el técnico | Ajustes de cámara y perfil (`c`), Zona analizada (`r`), Volver a estimar el fondo (`f`), Salir del programa (`q`) |
+| **Configuración avanzada** | Para el técnico; se entra con un **PIN** (teclado numérico en pantalla) | Ajustes de cámara y perfil (`c`), Zona analizada (`r`), Volver a estimar el fondo (`f`), Salir del programa (`q`) |
+
+- **PIN de la configuración avanzada**: de fábrica `2468` (`ajustes.PIN_FABRICA`). Se cambia en
+  `~/.config/fishcounter/vivo.json` (`"pin": "1357"`; sólo cifras; `""` = sin PIN). Se pide cada vez
+  que se entra desde el inicio. Evita que el cliente cambie la cámara o pulse «Salir del programa»
+  sin querer (sin escritorio, la pantalla queda negra hasta que el técnico vuelva a abrirlo).
+- Los avisos con dos opciones propias (p. ej. «Calibrar ahora» / «Contar igual») tienen además
+  **«Volver»**, que no hace nada: en la pantalla táctil no hay tecla Esc.
 
 - **Comenzar conteo**: si el equipo **nunca se calibró** (o se calibró con otro perfil), primero
   sugiere «Calibrar ahora» o «Contar igual». Con el fondo guardado no hace falta vaciar el canal: se
@@ -126,24 +133,63 @@ Pantallas, de lo que usa el cliente a lo que usa el técnico:
 - **Calibrar** (tutorial): 1) **Luz y cámara**: luz encendida, agua corriendo y nada que tape la
   cámara; una revisión automática del brillo dice «Imagen correcta», «Muy oscura» (no deja continuar:
   sin luz el fondo no sirve; con la cámara en automático también cuenta la exposición al límite) o
-  «Demasiado clara en partes» (reflejos; deja continuar). Al continuar se fija la exposición
-  automática actual. El **enfoque no está en el tutorial**: la cámara mira hacia abajo y el cliente no
+  «Demasiado clara en partes» (reflejos; deja continuar). Durante este paso la cámara mide **siempre
+  en automático** (exposición, ganancia y balance), aunque tuviera valores fijos de una calibración
+  anterior: así, volver a calibrar se adapta a la luz de hoy. Al continuar se fijan y se guardan
+  esos valores; si se cancela el tutorial **antes de terminar el paso 3**, vuelven los de antes. El **enfoque no está en el tutorial**: la cámara mira hacia abajo y el cliente no
   alcanza el lente; lo hace el técnico al instalar (ver «Calibración antes de una prueba real»). 2) **Fondo**: canal vacío, unos segundos sin tocar nada; se
   guarda en `~/fishcounter_datos/calibracion/fondo.npy` y se usa en cada conteo. 3) **Zona
-  analizada**: se propone la detectada con el fondo («Es correcta» o «Ajustar a mano»). 4) **Aprender
+  analizada**: se propone la detectada con el fondo («Es correcta» o «Ajustar a mano»). Al terminar
+  este paso el **equipo queda calibrado** (luz, fondo y zona guardados): si en el paso 4 no se logra
+  aprender los peces (p. ej. hoy pasan pocos) y se cancela, no se pierde nada y «Comenzar conteo»
+  ofrece sólo «Aprender ahora». 4) **Aprender
   los peces**: primero se explica con calma qué hacer, y el tiempo empieza al pulsar **«Comenzar a
   aprender»**; luego 1-2 minutos de peces pasando como siempre (solos o en grupo); «Calcular» mide la
   dirección, el avance por cuadro, el tamaño y las vistas por pez (calibración automática, como
-  `python -m fishcounter.calibrar`) y los muestra junto a los de antes. «Guardar y usar» crea un perfil
-  nuevo (`<pez>_auto`, estado «parcial»; el de antes no cambia) y anota la calibración en
-  `vivo.json`. Si faltan datos lo dice y se puede seguir aprendiendo.
+  `python -m fishcounter.calibrar`) y los muestra junto a los de antes. «Guardar y usar» guarda lo
+  aprendido (ver «Perfiles de pez» abajo) y anota la calibración del equipo en `vivo.json`. Si faltan
+  datos lo dice y se puede seguir aprendiendo.
+- **Perfiles de pez en la Pi** (`fishcounter/vivo/perfiles.py`):
+  - **De fábrica** (trucha, lubina, carpín, juguete): en `perfiles/` del código, sólo lectura. Al
+    actualizar el programa se reemplazan sin tocar nada del cliente.
+  - **Del cliente**: en `~/fishcounter_datos/perfiles/`. «Aprender los peces» con un perfil de fábrica
+    crea uno del cliente con el mismo nombre (código fijo `p001`, `p002`...); con uno del cliente, lo
+    **actualiza** y guarda la versión anterior en `perfiles/versiones/`. Ya no se crean `<pez>_auto`.
+  - **Equipo y pez por separado**: la calibración del equipo (luz, fondo y zona) es una sola; cada
+    perfil guarda cuándo aprendió los peces (`aprendido`). Al elegir otro perfil que no los conoce,
+    «Comenzar conteo» ofrece **«Aprender ahora»**, que va directo al paso 4 con el fondo guardado.
+  - La **zona analizada** es del equipo: se guarda en `~/fishcounter_datos/perfiles/canal_pi5.json`
+    (copia del canal de fábrica) y vale para todos los peces.
+  - Pantalla **«Perfiles de pez»** (botón en el inicio, tecla `p`): lista con los del equipo primero
+    (y el que está «EN USO») y, debajo, resaltado, **«Crear nuevo perfil de pez»**: pide el nombre
+    (p. ej. «Trucha 4-7 cm» y «Trucha 7-10 cm») y recién al guardarlo crea el perfil, a partir de la
+    trucha de fábrica y «sin aprender» («Cancelar» no crea nada).
+    Con el elegido: **Usar este perfil**, **Aprender los peces** (lo pone en uso y va al paso 4; si el
+    equipo no está calibrado, al tutorial completo), **Crear una copia** (igual, con lo aprendido,
+    llamada «<nombre> copia»), **Cambiar el nombre** y **Eliminar** (con confirmación; se mueve a
+    `perfiles/eliminados/`, el técnico puede recuperarlo). Los de fábrica y el que está en uso no se
+    eliminan.
+  - Las **versiones anteriores** de cada perfil (una por cada «Aprender los peces») se guardan en
+    `perfiles/versiones/` pero no aparecen en la pantalla (para el cliente no era intuitivo): el técnico
+    puede recuperar una a mano o con `Almacen.volver_a_version`.
+  - **Cambiar el nombre** (sólo los del equipo; también se pide al crear uno): teclado en pantalla
+    (letras, ñ, vocales con tilde, números y guion; la primera letra va sola en mayúscula) y nombres
+    **sugeridos por talla** («Trucha 4-7 cm», «Trucha 7-10 cm») que todavía no se usen. Máximo 32
+    letras y sin repetir otro nombre. Con un teclado físico (o el navegador) también se escribe: Enter
+    guarda, Esc cancela. Cambiar el nombre no crea una versión, y volver a una versión no lo deshace.
 - **Zona analizada (ROI)**: cuatro márgenes, con − y + o tocando la imagen (se mueve el borde más
-  cercano). Se guarda en el canal del perfil. El botón **«Detección automática»** busca los bordes del
+  cercano). Se guarda en el canal del equipo (en los datos). El botón **«Detección automática»** busca los bordes del
   canal (paredes, rieles, líneas oscuras) en el fondo y pone ahí los márgenes; no se guarda hasta
   «Aplicar» (en el tutorial, sirve para volver a la zona propuesta). La opción **«Actualizar sola»**
   (sólo en la configuración avanzada, «no» de fábrica) la detecta y aplica **sin preguntar** cada vez
   que se estima un fondo fuera del tutorial (p. ej. «Contar igual» con otra luz); en «no», la zona sólo
   cambia al confirmarla en «Calibrar» o a mano. Ajustarla a mano la pone en «no».
+- **Textos para el cliente**: en «Contando» y en el tutorial no hay términos técnicos (tiempo por
+  cuadro, cola, confirmados/recuperados, pares, brillo en números, carpeta). Las tarjetas técnicas
+  (cámara, proceso, datos) quedan en la configuración avanzada, los ajustes y la zona. «Aprender los
+  peces» dice «Faltan peces» con una barra de cuánto lleva, y al terminar «Hacia dónde van los peces:
+  correcto», «Tamaño… aprendido», «Velocidad… aprendida»; los números quedan en la nota del perfil.
+  En la HDMI de la Pi (táctil) no se muestra la línea de teclas.
 - **Durante la calibración** no se muestran las tarjetas técnicas (cámara, proceso, datos) ni el aviso
   «sin calibrar»: la imagen usa ese alto y debajo sólo aparecen los avisos graves (sin imagen, cuadros
   perdidos, disco lleno). La barra dice «calibrando…».
@@ -234,7 +280,8 @@ aprender los peces); lo de abajo es la versión detallada para el técnico.
     ```
 
     En el panel de ajustes revisar **umbral**, **área mínima** y **márgenes de la ROI**; guardar con
-    «Guardar como nuevo pez…» y copiar ese JSON a `~/Fish_Counter_opt/perfiles/` de la Pi.
+    «Guardar como nuevo pez…» y copiar ese JSON a `~/fishcounter_datos/perfiles/` de la Pi (perfiles
+    del cliente; `~/Fish_Counter_opt/perfiles/` es la carpeta de fábrica).
 12. **Calibrar el movimiento y la talla**: los perfiles `trucha` y `juguete` todavía son copias del de
     lubina, incluidas las velocidades y tallas (`c0`…`c4`, `sx`, `pob_w`…). Con 1-2 minutos de video
     de peces pasando **normalmente** (en grupo o solos; una carpeta entera o varios archivos; los

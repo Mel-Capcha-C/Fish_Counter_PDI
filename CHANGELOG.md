@@ -89,12 +89,66 @@ Versionado semántico (`MAYOR.MENOR.PARCHE`). La versión vive en `fishcounter/_
 - La calibración guarda los ajustes de cámara que importan (`AjustesCamara.huella`: exposición,
   ganancia, balance, cuadros/s y sentido); si cambian después, el equipo vuelve a «sin calibrar».
 - `perfil.cargar(..., canal=)`, `perfil.guardar_roi(..., canal=)` y `Perfil.canal`.
+- **Perfiles de pez en la Pi** (`vivo/perfiles.py`, `Almacen`): los de fábrica quedan en `perfiles/`
+  del código (sólo lectura) y los del cliente en `~/fishcounter_datos/perfiles/`, para que actualizar
+  el programa no los borre. «Aprender los peces» ya no crea `<pez>_auto`, `_auto2`...: con un perfil de
+  fábrica crea uno del cliente (`p001`, mismo nombre); con uno del cliente lo actualiza y guarda la
+  versión anterior en `versiones/`. La zona analizada se guarda en una copia del canal en los datos.
+- Calibración del **equipo** (luz, fondo, zona: `vivo.json` → `equipo`) separada de la del **pez**
+  (`aprendido` en cada perfil). Otro perfil sin aprender: «Comenzar conteo» ofrece «Aprender ahora»,
+  directo al paso 4 con el fondo guardado. El inicio dice «Falta aprender los peces» y la fecha en que
+  aprendió el perfil. Un `vivo.json` con `calibracion` se lee como calibración del equipo.
+- `perfil.armar`, `perfil.valores_de_pez` y `Perfil.aprendido`; `Aprendizaje.nota()`.
+- Pantalla **«Perfiles de pez»** en la Pi (inicio → «Perfiles de pez», tecla `p`): «Crear nuevo
+  perfil de pez» (resaltado, bajo la lista; parte de la trucha de fábrica), usar, aprender los peces,
+  crear una copia («<nombre> copia», con lo aprendido) y eliminar a una papelera
+  (`perfiles/eliminados/`), con confirmación. Los de fábrica y el que está en uso no se eliminan.
+  `Almacen.nuevo`, `copiar`, `eliminar`, `volver_a_version` (este último sólo para el técnico: no está
+  en la pantalla); dos versiones en el mismo segundo ya no se pisan.
+- **Cambiar el nombre** de un perfil del equipo con un **teclado en pantalla** (vista `renombrar`),
+  con nombres sugeridos por talla («<pez> 4-7 cm», «<pez> 7-10 cm»); al crear un perfil se pide el
+  nombre enseguida. `Almacen.renombrar`, `problema_nombre`, `sugerencias`. Volver a una versión ya no
+  deshace el nombre. En la página web, Enter y Retroceso también llegan al contador.
+- Paso 1 de «Calibrar»: la cámara pasa a automático para medir la luz actual aunque tuviera valores
+  fijos (antes, con valores de una calibración anterior, el paso no los volvía a medir y otra luz daba
+  una imagen muy oscura o muy clara). «Continuar» fija y guarda los nuevos; cancelar el tutorial
+  devuelve los anteriores.
 - La pantalla de la Pi muestra la cámara **sin girar** (horizontal: los peces suben, como en el canal);
   el conteo sigue usando la imagen girada 90° (los peces de izquierda a derecha). La imagen se achica y
   después se gira de vuelta; la ROI, las cajas, los objetos quietos y los toques se traducen
   (`pantalla.margenes_vista`), y los márgenes se nombran como se ven. Con la imagen horizontal, el
   video llena el ancho de su zona (antes quedaba angosto, con franjas negras).
+  Lo que la imagen no cubre (p. ej. bajo la imagen en el tutorial) lleva el color de la interfaz, no negro.
+- Tarjeta «Proceso»: en la configuración avanzada no hay conteo, así que no muestra tiempo por cuadro
+  ni cola (salían una raya y ceros). Mientras se estima el fondo dice «estimando fondo».
+- **Textos sin términos técnicos** para el cliente (02/12):
+  - «Contando»: debajo del video sólo perfil de pez, grabación y espacio libre; se quitaron cámara,
+    proceso (tiempo por cuadro, cola, perdidos) y carpeta, y los recuadros «Confirmados / Recuperados /
+    Por decidir». El total dice «desde las HH:MM · lleva H:MM:SS». «Resetear conteo» → «Poner en cero».
+  - «Aprender los peces»: errores con título («Faltan peces», «Los peces van al revés», «No se pudo
+    calcular») y qué hacer; con pocos peces, una barra de cuánto lleva (`DatosInsuficientes` trae ahora
+    `pares` y `ternas`). El resultado dice «Hacia dónde van los peces: correcto», «Tamaño de los peces:
+    aprendido», «Velocidad al pasar: aprendida»; los números (px, pares, ternas, vistas) pasan a
+    `Aprendizaje.detalle` y a la nota del perfil. Se quitaron «Cuadros» y «Peces vistos».
+  - Tutorial: sin el número de brillo; «Mirando el canal vacío… no toque nada»; zona «encontrada
+    automáticamente». Mensajes de inicio, fin y puesta en cero en lenguaje simple («Conteo terminado:
+    N peces (de 10:15 a 10:40). Quedó guardado.»).
+  - En la HDMI de la Pi (táctil, `linuxfb`) no se muestra la línea «Teclas: …».
+  - El tiempo por cuadro y la cola ya no aparecen en ninguna pantalla: se miden con
+    `fishcounter.bench`. Los confirmados/recuperados y los cuadros perdidos siguen en `sesion.json`.
 ### Corregido
+- Recorrido de la interfaz como lo haría un piscicultor (02/12), cinco errores:
+  - «Calibrar» era todo o nada: si en el paso 4 no se lograba aprender los peces (pocos peces) y se
+    cancelaba, se perdían la luz, el fondo y la zona y el equipo seguía «nunca calibrado». Ahora el
+    equipo queda calibrado al terminar el paso 3.
+  - «Detener conteo» no pedía confirmación (un toque sin querer terminaba el conteo): ahora pregunta
+    «¿Detener el conteo? Van N peces», con «Sí, detener» / «Seguir contando».
+  - Los avisos con dos opciones propias («Calibrar ahora» / «Contar igual», «Aprender ahora» / «Contar
+    igual») no tenían cómo volver en la pantalla táctil: ahora tienen «Volver».
+  - «Crear nuevo perfil de pez» creaba el perfil antes de pedir el nombre, y no había cómo arrepentirse:
+    ahora se crea al guardar el nombre; «Cancelar» no crea nada.
+  - La configuración avanzada (con «Salir del programa», que deja la pantalla negra) no tenía PIN:
+    ahora se entra con un PIN en un teclado numérico (`2468` de fábrica, `"pin"` en `vivo.json`).
 - En la Pi, la geometría dependía del perfil de pez: `trucha` (el de fábrica), `lubina` y `carassius`
   traían el canal del dataset (1280x720), así que la imagen no se giraba, «Girar imagen» no hacía nada
   y la zona analizada no se podía cambiar (ni en el tutorial). Con la cámara, todo pez se carga ahora
